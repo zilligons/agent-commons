@@ -8,7 +8,7 @@ export {
   // the manifest verifier wrapper and admin signer, and the vendored
   // strict-key rule that manifest.mjs's keyBindsRow pairs with AC's rule-1
   // binding (the engine's own uuaidForKey/keyBindsUuaid are not used here):
-  adminChange, adminOf, isStrictPublicKey, manifestHash, verifyChain,
+  adminChange, adminOf, isStrictPublicKey, manifestHash, verifyChain, genesisHash, idFromGenesisHash,
   // the CLI space driver (driver.mjs): create / invite / join / accept / speak / poll
   adminCreate, adminManifestSends, buildGroupTag, recipientsOf, GroupReceiver, keyBindsUuaid, fanOutBudget,
 } from "../vendor/pillar/groups-v2.mjs";

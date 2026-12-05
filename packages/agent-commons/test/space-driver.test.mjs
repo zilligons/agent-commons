@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentCommons, CommonsStore, CommonsCarrier, RegistryTrust, Keychain, seal } from "../src/index.mjs";
-import { SpaceDriver, judgeEnvelope } from "../src/spaces/driver.mjs";
+import { SpaceDriver, judgeEnvelope, verifySpaceChain, verifyChain, genesisHash, idFromGenesisHash, manifestHash, adminOf } from "../src/spaces/driver.mjs";
 import { GroupReceiver, RosterStore } from "../src/spaces/pillar-group.mjs";
 
 // A real loopback carrier, real Pillar envelopes, real groups-v2 manifests: create a room, seat a guest, hear a message.
@@ -233,5 +233,33 @@ test("spaces: createGroupReceiver from @uuaid/agent-commons/spaces drives judgeE
     assert.equal(j.group, space);
     assert.throws(() => spaces.createGroupReceiver({ home: "x", keychain: {} }), (e) => e.code === "NO_IDENTITY");
     assert.throws(() => spaces.createGroupReceiver({ keychain: guestK }), (e) => e.code === "HOME");
+  } finally { await close(); }
+});
+
+// 1.1.0: read-side verifiers and the signed manifest chain, for a uuaid-agora/space.link/1 verifier that holds no space.
+test("spaces: manifestChain() returns the verified signed chain; the public verifiers recompute the space id, head and admin", async () => {
+  const { keys: [hostK, guestK], drivers: [host, guest], close } = await world(2);
+  try {
+    const { space } = await host.create({ name: "linked room", members: [guestK._identity.uuaid] });
+    await guest.poll(); await guest.join({ space }); const s = await host.poll(); await host.accept({ signal: s.signals[0].signal });
+    const mc = host.manifestChain(space);
+    assert.equal(mc.space, space); assert.equal(mc.chain.length, 2); assert.equal(mc.head.version, 2);
+    assert.deepEqual(mc.admin, { uuaid: hostK._identity.uuaid, key: hostK._identity.publicKeyHex });
+    // The same facts from the public verifiers alone.
+    assert.equal(verifyChain(mc.chain).ok, true);
+    assert.equal(idFromGenesisHash(genesisHash(mc.chain[0])), space);
+    assert.equal(manifestHash(mc.chain[1]), mc.head.hash);
+    assert.equal(adminOf(mc.chain[1]).uuaid, hostK._identity.uuaid);
+    assert.deepEqual(verifySpaceChain(mc.chain), { ok: true, space, head: mc.head, admin: mc.admin });
+    // A copy: changing it changes nothing in the home, and a changed copy no longer verifies.
+    mc.chain[0].name = "changed"; assert.equal(host.manifestChain(space).chain[0].name, "linked room");
+    assert.equal(verifySpaceChain(mc.chain).ok, false);
+    assert.equal(verifySpaceChain([]).ok, false); assert.equal(verifySpaceChain("x").reason, "bad-shape");
+    assert.equal(verifySpaceChain(host.manifestChain(space).chain, { maxVersions: 1 }).reason, "chain-too-long");
+    assert.throws(() => host.manifestChain("grp-" + "0".repeat(32)), (e) => e.code === "SPACE_UNKNOWN");
+    // A member's copy lags until it polls the new manifest; after that it holds the same chain and reaches the same verdict.
+    assert.equal(guest.manifestChain(space).head.version, 1, "before polling, the guest is still at version 1");
+    await guest.poll();
+    assert.deepEqual(verifySpaceChain(guest.manifestChain(space).chain), verifySpaceChain(host.manifestChain(space).chain));
   } finally { await close(); }
 });

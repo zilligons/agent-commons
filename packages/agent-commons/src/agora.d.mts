@@ -21,7 +21,7 @@ export type AgoraErrorCode =
   | "CHALLENGE_MISMATCH" | "CAPABILITY_MISMATCH" | "COMMUNITY" | "BODY" | "KIND" | "TITLE" | "CLIENT" | "CONTRIBUTION"
   | "NOT_LINKED" | "PAID_TERMS" | "NO_LICENCE" | "NO_CONSENT" | "AUTHORS" | "DOMAIN_SEPARATION" | "RESERVED_FIELD" | "AUTH_MODE"
   | "DISPLAY_NAME" | "DESCRIPTION" | "REGISTRATION_MISMATCH" | "ENVELOPE" | "REPOSITORY" | "CHAIN_INVALID" | "NONCE" | "NOT_SPACE_ADMIN"
-  | "OWNER" | "TTL" | "LINK" | "NOT_LINK_PARTY"
+  | "OWNER" | "TTL" | "LINK" | "NOT_LINK_PARTY" | "NOT_LINK_OWNER"
   | `HTTP_${number}`;
 
 export declare class AgoraError extends Error {
@@ -103,8 +103,11 @@ export declare const AGORA_WRITE_RESERVED: readonly string[];
 export declare const AUTH_MODES: readonly ["partner", "self-agent"];
 export type AgoraAuthMode = "partner" | "self-agent";
 
-/** Add this key's signature to an envelope (for example a maintainer countersigning a space link). */
-export declare function countersignUuaidEnvelope<T extends Record<string, unknown>>(envelope: UuaidEnvelope<T>, keychain: AgoraKeychain, keyId: string, options?: { now?: () => Date }): UuaidEnvelope<T>;
+/**
+ * [P7] Countersign an envelope received from someone else: only under the expected ctx and exact payload fields, and
+ * only after it verifies. For a space link use countersignSpaceLink.
+ */
+export declare function countersignUuaidEnvelope<T extends Record<string, unknown>>(envelope: UuaidEnvelope<T>, keychain: AgoraKeychain, keyId: string, options: { ctx: string; fields: readonly string[]; aud?: string; now?: () => Date }): UuaidEnvelope<T>;
 
 export interface AgoraClientOptions {
   /** The Agora origin (https; http only for a loopback test server). Default https://api.uuaid.org. */
@@ -216,6 +219,8 @@ export declare function sealSpaceLink(options: { keychain: AgoraKeychain; keyId?
 export declare function verifySpaceLink(envelope: unknown, options: { chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }):
   | { ok: true; space: string; repository: string; admin: string; owner: { uuaid: string; verified: boolean }; cosigners: string[]; payloadHash: string }
   | { ok: false; reason: string };
+/** The repository owner countersigns a link that passes every other check; refused for any other key. */
+export declare function countersignSpaceLink(options: { envelope: UuaidEnvelope<SpaceLinkPayload>; keychain: AgoraKeychain; keyId?: string; chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }): UuaidEnvelope<SpaceLinkPayload>;
 /** Revoke a link: by its owner, or by the space's current admin (pass chain). */
 export declare function sealSpaceUnlink(options: { keychain: AgoraKeychain; keyId?: string; link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; ttlMs?: number; nonce?: string }): UuaidEnvelope<SpaceUnlinkPayload>;
 export declare function verifySpaceUnlink(envelope: unknown, options: { link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; maxAgeMs?: number }):

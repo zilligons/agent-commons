@@ -181,10 +181,18 @@ export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Da
   return { payload, payloadHash: contentHash(payload), signatures: [{ alg: "ed25519", keyId, publicKey, signature, created: now().toISOString() }] };
 }
 
-/** Add this key's signature to an envelope (for example a maintainer countersigning a space link). Same checks, same bytes. */
-export function countersignUuaidEnvelope(envelope, keychain, keyId, { now = () => new Date() } = {}) {
+/**
+ * Add this key's signature to an envelope that came from someone else. [P7] Such an envelope is network input, so it is
+ * signed only through an allowlist: the caller names the expected `ctx` and the exact payload `fields`, and the envelope
+ * must already verify under them (verifyAgoraEnvelope: shape, ctx, aud, fields, payloadHash, every signature). For a
+ * space link, use countersignSpaceLink, which also checks the space and that this key is the owner.
+ */
+export function countersignUuaidEnvelope(envelope, keychain, keyId, { ctx, fields, aud = AGORA_AUDIENCE_DEFAULT, now = () => new Date() } = {}) {
   if (!envelope || typeof envelope !== "object" || !Array.isArray(envelope.signatures) || envelope.signatures.length < 1) fail("ENVELOPE", "a sealed envelope is required");
-  const again = sealUuaidEnvelope(envelope.payload, keychain, keyId, { now });
+  if (typeof ctx !== "string" || !Array.isArray(fields) || fields.length < 1) fail("ENVELOPE", "countersigning names the expected ctx and the exact payload fields (P7)");
+  const r = verifyAgoraEnvelope(envelope, { ctx, aud, fields });
+  if (!r.ok) fail("ENVELOPE", `the envelope does not verify (${r.reason}); nothing was signed`);
+  const again = sealUuaidEnvelope(r.payload, keychain, keyId, { now });
   if (again.payloadHash !== envelope.payloadHash) fail("ENVELOPE", "the envelope's payloadHash does not match its payload");
   if (envelope.signatures.some((x) => String(x?.publicKey).toLowerCase() === again.signatures[0].publicKey)) fail("ENVELOPE", "this key has already signed the envelope");
   return { payload: envelope.payload, payloadHash: envelope.payloadHash, signatures: [...envelope.signatures, again.signatures[0]] };
@@ -499,7 +507,7 @@ export function verifyAgoraEnvelope(envelope, { ctx, aud = AGORA_AUDIENCE_DEFAUL
 // ---- uuaid-agora/space.link/1 and space.unlink/1 (wire lock §3, D4) --------------------------------------------------
 //
 // Link an Agent Commons space (a pillar-group/2 group) to an Agora repository. The space's CURRENT admin seals it and
-// the repository OWNER countersigns (countersignUuaidEnvelope); one agent holding both roles signs once. The record
+// the repository OWNER countersigns (countersignSpaceLink); one agent holding both roles signs once. The record
 // travels with the space's full signed manifest chain (SpaceDriver.manifestChain), so a verifier recomputes the space
 // id from the genesis manifest and checks the admin itself. Only the roster is disclosed, never what is said in the
 // space. The owner's current key, rollback protection (the highest stored head) and the S7 limits are the Agora's.
@@ -565,6 +573,23 @@ export function sealSpaceLink({ keychain, keyId, chain, repository, owner, aud =
  * Returns { ok: true, space, repository, admin, owner: { uuaid, verified }, cosigners, payloadHash } or { ok: false, reason }.
  */
 export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+  return checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: true });
+}
+
+/**
+ * The repository owner countersigns a space link the admin sent (network input, P7): every verifySpaceLink check
+ * except the owner's own signature must already pass, and this key must be the named owner (it derives the owner's
+ * key-derived address). Refused otherwise, before anything is signed.
+ */
+export function countersignSpaceLink({ envelope, keychain, keyId, chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+  const id = loadedIdentity(keychain);
+  const v = checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: false });
+  if (!v.ok) fail("LINK", `the space link does not verify (${v.reason}); nothing was signed`);
+  if (envelope.payload.owner !== id.uuaid || !keyBindsAgentUuaid(id.uuaid, id.publicKey)) fail("NOT_LINK_OWNER", "only the repository owner named in the link countersigns it");
+  return countersignUuaidEnvelope(envelope, keychain, keyId ?? id.uuaid, { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS], aud, now: () => new Date(now()) });
+}
+
+function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner }) {
   const no = (reason) => ({ ok: false, reason });
   const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_LINK_CTX, aud, fields: SPACE_LINK_FIELDS });
   if (!r.ok) return r;
@@ -584,7 +609,7 @@ export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT,
   let ownerKey = null;
   if (SELF_CERTIFYING.test(p.owner)) {
     ownerKey = r.signers.find((pk) => keyBindsAgentUuaid(p.owner, pk)) ?? null;
-    if (!ownerKey) return no("owner-did-not-sign");
+    if (!ownerKey && requireOwner) return no("owner-did-not-sign");
   }
   return { ok: true, space: v.space, repository: p.repository, admin: v.admin.uuaid, owner: { uuaid: p.owner, verified: ownerKey !== null },
     cosigners: r.signers.filter((k) => k !== v.admin.key && k !== ownerKey), payloadHash: envelope.payloadHash };

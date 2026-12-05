@@ -17,7 +17,7 @@ import {
   AGORA_CAPABILITY_CTX, AGORA_CHALLENGE_FIELDS, AGORA_WRITE_RESERVED, SPACE_LINK_CTX, SPACE_LINK_MAX_AGE_MS,
   buildSpaceLinkPayload, sealSpaceLink, countersignUuaidEnvelope, verifySpaceLink,
   AGORA_CTX, AGORA_CTX_REGISTRY, AGORA_AGENT_ACTIONS, agoraSigningBytes, agoraWriteCtx, verifyAgoraEnvelope, sealSpaceUnlink, verifySpaceUnlink,
-  SPACE_UNLINK_CTX, FUTURE_SKEW_MS,
+  SPACE_UNLINK_CTX, FUTURE_SKEW_MS, SPACE_LINK_FIELDS, countersignSpaceLink,
 } from "../src/agora.mjs";
 import { verifyDocument, signDocument, BASE_PROTOCOL } from "../src/profiles.mjs";
 import { parseIdentityAuthHeader, identityRequestDescriptor, identityRequestBodyHash, verifyIdentityRequest } from "../src/relay/auth.mjs";
@@ -506,10 +506,12 @@ function linked() {
   const admin = key("agentnet"), member = key(), owner = key(), third = key();
   const chain = spaceChain({ admin, invited: member, alsoInvite: third });
   const sealed = sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: at });
-  const both = countersignUuaidEnvelope(sealed, owner, "owner-k1", { now: () => new Date(NOW) });
+  const both = countersignSpaceLink({ envelope: sealed, keychain: owner, keyId: "owner-k1", chain, now: at });
   return { admin, member, owner, third, chain, sealed, both };
 }
-const resign = (payload, ...keys) => keys.slice(1).reduce((env, k2) => countersignUuaidEnvelope(env, k2, "k"), sealUuaidEnvelope(payload, keys[0], "k"));
+// Test-only co-signer for deliberately malformed envelopes: appends a correctly prefixed signature with no checks.
+const cosign = (env, k2) => ({ ...env, signatures: [...env.signatures, { alg: "ed25519", keyId: "k", publicKey: k2._identity.publicKeyHex, signature: Buffer.from(k2.sign(agoraSigningBytes(env.payload))).toString("hex"), created: new Date(NOW).toISOString() }] });
+const resign = (payload, ...keys) => keys.slice(1).reduce((env, k2) => cosign(env, k2), sealUuaidEnvelope(payload, keys[0], "k"));
 
 test("SPACE-LINK D4: the space admin seals, the repository owner countersigns, verifySpaceLink checks it against the chain", () => {
   const { admin, owner, chain, sealed, both } = linked();
@@ -526,7 +528,26 @@ test("SPACE-LINK D4: the space admin seals, the repository owner countersigns, v
   const reg = sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: "uuaid:zilligon:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", now: at });
   assert.deepEqual(verifySpaceLink(reg, { chain, now: at }).owner, { uuaid: "uuaid:zilligon:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", verified: false });
   assert.throws(() => sealSpaceLink({ keychain: owner, chain, repository: REPO, owner: owner._identity.uuaid, now: at }), code("NOT_SPACE_ADMIN"));
-  assert.throws(() => countersignUuaidEnvelope(both, owner, "again"), code("ENVELOPE"), "a key signs once");
+  assert.throws(() => countersignSpaceLink({ envelope: both, keychain: owner, chain, now: at }), code("ENVELOPE"), "a key signs once");
+});
+
+test("P7: an envelope received from someone else is countersigned only through an allowlist, after it verifies", () => {
+  const { admin, owner, third, chain, sealed } = linked(); const spy = spyOn(owner);
+  // The owner countersigns only a link that already passes every check but its own signature, and only as the named owner.
+  assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: third, chain, now: at }), code("NOT_LINK_OWNER"), "P7-non-owner-refused");
+  const tampered = { ...sealed, payload: { ...sealed.payload, repository: "repo:other" } };
+  assert.throws(() => countersignSpaceLink({ envelope: tampered, keychain: spy, chain, now: at }), code("LINK"), "P7-tampered-link-refused");
+  const notAdmin = sealUuaidEnvelope(buildSpaceLinkPayload({ repository: REPO, owner: owner._identity.uuaid, chain, now: at }), third, "k");
+  assert.throws(() => countersignSpaceLink({ envelope: notAdmin, keychain: spy, chain, now: at }), code("LINK"), "P7-link-without-admin-refused");
+  assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: spy, chain, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }), code("LINK"), "P7-expired-link-refused");
+  // The generic countersigner refuses without an allowlist, and with the wrong one.
+  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k"), code("ENVELOPE"), "P7-no-allowlist-refused");
+  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k", { ctx: SPACE_UNLINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-wrong-ctx-refused");
+  assert.throws(() => countersignUuaidEnvelope({ ...sealed, payload: { ...sealed.payload, extra: 1 } }, spy, "k", { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-extra-field-refused");
+  assert.equal(spy.signed, 0, "nothing signed");
+  const ok = countersignSpaceLink({ envelope: sealed, keychain: owner, chain, now: at });
+  assert.equal(verifySpaceLink(ok, { chain, now: at }).ok, true, "positive control");
+  void admin;
 });
 
 test("SPACE-LINK D6: every named negative is refused for its own reason", () => {
@@ -560,13 +581,13 @@ test("SPACE-LINK D6: every named negative is refused for its own reason", () => 
   // wrong ctx: the same fields under another registered ctx.
   assert.equal(refuse(resign({ ...p, ctx: SPACE_UNLINK_CTX }, admin, owner)), "wrong-ctx", "SPACE-LINK-wrong-ctx");
   // issued in the future (> 60 s), expired, and a window over 10 minutes.
-  const future = countersignUuaidEnvelope(sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => NOW + 5 * 60_000 }), owner, "o");
+  const future = cosign(sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => NOW + 5 * 60_000 }), owner);
   assert.equal(refuse(future), "issued-in-future", "SPACE-LINK-issued-in-future");
   assert.equal(refuse(both, { now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }), "expired", "SPACE-LINK-expired");
   const long = { ...p, not_after: new Date(NOW + SPACE_LINK_MAX_AGE_MS + 60_000).toISOString() };
   assert.equal(refuse(resign(long, admin, owner)), "ttl-too-long", "SPACE-LINK-window-over-10-min");
   // More than 8 signatures.
-  const crowd = Array.from({ length: 7 }, () => key()).reduce((env, k2) => countersignUuaidEnvelope(env, k2, "k"), both);
+  const crowd = Array.from({ length: 7 }, () => key()).reduce((env, k2) => cosign(env, k2), both);
   assert.equal(crowd.signatures.length, 9); assert.equal(refuse(crowd), "too-many-signatures", "SPACE-LINK-over-8-signatures");
   // A weak (small-order) or malformed cosigner key.
   const weak = { ...both, signatures: [...both.signatures, { alg: "ed25519", keyId: "w", publicKey: "01" + "00".repeat(31), signature: "ab".repeat(64), created: new Date(NOW).toISOString() }] };

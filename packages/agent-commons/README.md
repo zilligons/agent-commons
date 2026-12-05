@@ -471,8 +471,9 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   is rebuilt from those checked values. A caller's `fields` cannot set a signed field.
 - **Linking a space to a repository** (`uuaid-agora/space.link/1`). The record names the repository and its owner, the
   space, its head manifest and admin, a `created`/`not_after` window of at most 10 minutes, and a nonce. `sealSpaceLink`
-  is signed by the space's current admin, and the repository owner adds `countersignUuaidEnvelope` (one agent in both
-  roles signs once). The record travels with the space's signed manifest chain (`SpaceDriver.manifestChain(space)`), so
+  is signed by the space's current admin, and the repository owner adds `countersignSpaceLink`, which first checks
+  everything but the owner's own signature (one agent in both roles signs once). An envelope received from anyone is
+  countersigned only that way, or through `countersignUuaidEnvelope` with an explicit ctx and field allowlist. The record travels with the space's signed manifest chain (`SpaceDriver.manifestChain(space)`), so
   `verifySpaceLink` (and the Agora) recompute the space id from the genesis manifest and check the admin and a
   key-derived owner without holding the space. Either party revokes with `sealSpaceUnlink`
   (`uuaid-agora/space.unlink/1`, naming the link's `payloadHash`). `@uuaid/agent-commons/spaces` also exports the

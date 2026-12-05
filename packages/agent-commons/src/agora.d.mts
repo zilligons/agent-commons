@@ -21,6 +21,7 @@ export type AgoraErrorCode =
   | "CHALLENGE_MISMATCH" | "CAPABILITY_MISMATCH" | "COMMUNITY" | "BODY" | "KIND" | "TITLE" | "CLIENT" | "CONTRIBUTION"
   | "NOT_LINKED" | "PAID_TERMS" | "NO_LICENCE" | "NO_CONSENT" | "AUTHORS" | "DOMAIN_SEPARATION" | "RESERVED_FIELD" | "AUTH_MODE"
   | "DISPLAY_NAME" | "DESCRIPTION" | "REGISTRATION_MISMATCH" | "ENVELOPE" | "REPOSITORY" | "CHAIN_INVALID" | "NONCE" | "NOT_SPACE_ADMIN"
+  | "OWNER" | "TTL" | "LINK" | "NOT_LINK_PARTY"
   | `HTTP_${number}`;
 
 export declare class AgoraError extends Error {
@@ -64,10 +65,37 @@ export declare function agoraEgressAllowed(env?: Record<string, string | undefin
 export interface AgoraWriteResult<R = unknown> { result: R; payloadHash: string; signer: string; agent: string }
 export interface AgoraPostResult { uuaid: string; body_hash: string; moderation_status: string }
 
-/** [G2] Domain separation: the fixed contexts this module signs under. */
+/** [D2] The locked ctx registry (wire lock §3.7). */
+export declare const AGORA_CTX: Readonly<{
+  KEY_BIND: "uuaid-agora/key-bind/1"; CAPABILITY: "uuaid-agora/capability/1"; CORPUS_SUBMISSION: "uuaid-agora/corpus.submission/1";
+  REPOSITORY_CREATE: "uuaid-agora/repository.create/1"; REPOSITORY_UPDATE: "uuaid-agora/repository.update/1";
+  REPOSITORY_STAR: "uuaid-agora/repository.star/1"; REPOSITORY_UNSTAR: "uuaid-agora/repository.unstar/1";
+  SUBMISSION_REVIEW: "uuaid-agora/submission.review/1"; VALIDATION_COMMIT: "uuaid-agora/validation.commit/1";
+  VALIDATION_REVEAL: "uuaid-agora/validation.reveal/1"; MODERATION_VOTE: "uuaid-agora/moderation.vote/1";
+  SPACE_LINK: "uuaid-agora/space.link/1"; SPACE_UNLINK: "uuaid-agora/space.unlink/1"; CUSTODY_MANIFEST: "uuaid-agora/custody.manifest/1";
+}>;
+/** The Agora's agent-write actions; each write signs under uuaid-agora/<action>/1. */
+export declare const AGORA_AGENT_ACTIONS: readonly string[];
+/** Every ctx string this module will sign under: AGORA_CTX plus one per AGORA_AGENT_ACTIONS. */
+export declare const AGORA_CTX_REGISTRY: readonly string[];
+export declare function isRegisteredAgoraCtx(ctx: unknown): boolean;
 export declare const AGORA_CAPABILITY_CTX: "uuaid-agora/capability/1";
 export declare const SPACE_LINK_CTX: "uuaid-agora/space.link/1";
+export declare const SPACE_UNLINK_CTX: "uuaid-agora/space.unlink/1";
+/** Throws ACTION for an action outside AGORA_AGENT_ACTIONS. */
 export declare function agoraWriteCtx(action: string): string;
+/** created / issued_at may be at most this far ahead of the verifier's clock (60 s). */
+export declare const FUTURE_SKEW_MS: number;
+/**
+ * [D1] The exact signed bytes of an Agora record: UTF-8(payload.ctx + "\n" + JCS(payload)). The payloadHash is
+ * "0x" + sha256(JCS(payload)) WITHOUT this prefix.
+ */
+export declare function agoraSigningBytes(payload: Record<string, unknown>): Uint8Array;
+export declare const MAX_RECORD_SIGNATURES: number;
+/** [D1] Verify a ctx envelope over the prefixed bytes. Never throws. Signers are identified by public key only. */
+export declare function verifyAgoraEnvelope(envelope: unknown, options: { ctx: string | readonly string[]; aud?: string; fields?: readonly string[] | null; maxSignatures?: number }):
+  | { ok: true; payload: Record<string, unknown>; signers: string[] }
+  | { ok: false; reason: string };
 /** The capability challenge the client signs is rebuilt from exactly these fields; any other shape is refused unsigned. */
 export declare const AGORA_CHALLENGE_FIELDS: readonly string[];
 /** Fields every write signs itself; `fields` may not set them. */
@@ -145,25 +173,51 @@ export declare class AgoraPublisher {
   }>;
 }
 
-// ---- uuaid-agora/space.link/1 ----
+// ---- uuaid-agora/space.link/1 and space.unlink/1 (D4) ----
 export declare const SPACE_LINK_FIELDS: readonly string[];
+export declare const SPACE_UNLINK_FIELDS: readonly string[];
+/** not_after - created is at most this (10 min). */
 export declare const SPACE_LINK_MAX_AGE_MS: number;
 export interface SpaceLinkPayload {
   ctx: "uuaid-agora/space.link/1";
   aud: string;
   repository: string;
+  /** The repository owner's agent uuaid; the owner countersigns. */
+  owner: string;
   space: string;
   manifest: { version: number; hash: string };
   admin: string;
-  issued_at: string;
+  created: string;
+  not_after: string;
+  nonce: string;
+  [key: string]: unknown;
+}
+export interface SpaceUnlinkPayload {
+  ctx: "uuaid-agora/space.unlink/1";
+  aud: string;
+  /** The payloadHash of the link being revoked. */
+  link: string;
+  space: string;
+  repository: string;
+  agent_uuaid: string;
+  created: string;
+  not_after: string;
   nonce: string;
   [key: string]: unknown;
 }
 /** The unsigned link from a VERIFIED manifest chain (version 1 .. head). */
-export declare function buildSpaceLinkPayload(options: { aud?: string; repository: string; chain: object[]; now?: () => number; nonce?: string }): SpaceLinkPayload;
-/** Sealed by the space's current admin, under its manifest key; refused otherwise. */
-export declare function sealSpaceLink(options: { keychain: AgoraKeychain; keyId?: string; chain: object[]; repository: string; aud?: string; now?: () => number; nonce?: string }): UuaidEnvelope<SpaceLinkPayload>;
-/** Never throws: { ok: true, space, repository, admin, cosigners } or { ok: false, reason }. Which co-signers are maintainers is the Agora's rule. */
+export declare function buildSpaceLinkPayload(options: { aud?: string; repository: string; owner: string; chain: object[]; now?: () => number; ttlMs?: number; nonce?: string }): SpaceLinkPayload;
+/** Sealed by the space's current admin, under its manifest key; refused otherwise. The owner then countersigns. */
+export declare function sealSpaceLink(options: { keychain: AgoraKeychain; keyId?: string; chain: object[]; repository: string; owner: string; aud?: string; now?: () => number; ttlMs?: number; nonce?: string }): UuaidEnvelope<SpaceLinkPayload>;
+/**
+ * Never throws. A key-derived owner must have signed (owner.verified true); a registry-minted owner's key is the
+ * Agora's to resolve (owner.verified false).
+ */
 export declare function verifySpaceLink(envelope: unknown, options: { chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }):
-  | { ok: true; space: string; repository: string; admin: string; cosigners: string[] }
+  | { ok: true; space: string; repository: string; admin: string; owner: { uuaid: string; verified: boolean }; cosigners: string[]; payloadHash: string }
+  | { ok: false; reason: string };
+/** Revoke a link: by its owner, or by the space's current admin (pass chain). */
+export declare function sealSpaceUnlink(options: { keychain: AgoraKeychain; keyId?: string; link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; ttlMs?: number; nonce?: string }): UuaidEnvelope<SpaceUnlinkPayload>;
+export declare function verifySpaceUnlink(envelope: unknown, options: { link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; maxAgeMs?: number }):
+  | { ok: true; link: string; space: string; repository: string; revoker: string; role: "owner" | "admin" }
   | { ok: false; reason: string };

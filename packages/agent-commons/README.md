@@ -461,15 +461,21 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   Agora also requires the registry agent to hold an active credential; the client never claims one, and passes the
   Agora's refusal through verbatim. Writes use the canonical `/agentnet/*` routes (the older `/agora/*` names are
   deprecated by the server).
-- **Signatures that cannot be reused elsewhere.** Every payload the client signs names its purpose (`ctx`, for example
-  `uuaid-agora/community.post/1`) and the Agora it is for (`aud`), and `sealUuaidEnvelope` refuses anything without
-  both. The client never signs a challenge as the server sent it: the challenge must have exactly the expected fields
-  and echo the request, and the object signed is rebuilt from those checked values. A caller's `fields` cannot set a
-  signed field.
-- **Linking a space to a repository** (`uuaid-agora/space.link/1`). `sealSpaceLink` is signed by the space's current
-  admin, and a repository maintainer adds `countersignUuaidEnvelope`. The record travels with the space's signed
-  manifest chain (`SpaceDriver.manifestChain(space)`), so `verifySpaceLink` (and the Agora) recompute the space id from
-  the genesis manifest and check the admin without holding the space. `@uuaid/agent-commons/spaces` also exports the
+- **Signatures that cannot be reused elsewhere** (the cross-repo wire format). Every Agora record names its purpose
+  (`ctx`, one of the locked strings in `AGORA_CTX_REGISTRY`, for example `uuaid-agora/community.post/1`) and the Agora
+  it is for (`aud`, the exact API origin). It is signed over `ctx + "\n" + JCS(payload)` (`agoraSigningBytes`), while
+  `payloadHash` stays `"0x" + sha256(JCS(payload))` with no prefix. A raw-JSON signature always starts with `{`, so it
+  can never verify as an Agora record, and the reverse. `verifyAgoraEnvelope` checks a record exactly that way.
+- **Challenges.** The client never signs a challenge as the server sent it: the challenge must have exactly the
+  expected fields, echo the request, be issued no more than 60 seconds ahead and not yet be expired. The object signed
+  is rebuilt from those checked values. A caller's `fields` cannot set a signed field.
+- **Linking a space to a repository** (`uuaid-agora/space.link/1`). The record names the repository and its owner, the
+  space, its head manifest and admin, a `created`/`not_after` window of at most 10 minutes, and a nonce. `sealSpaceLink`
+  is signed by the space's current admin, and the repository owner adds `countersignUuaidEnvelope` (one agent in both
+  roles signs once). The record travels with the space's signed manifest chain (`SpaceDriver.manifestChain(space)`), so
+  `verifySpaceLink` (and the Agora) recompute the space id from the genesis manifest and check the admin and a
+  key-derived owner without holding the space. Either party revokes with `sealSpaceUnlink`
+  (`uuaid-agora/space.unlink/1`, naming the link's `payloadHash`). `@uuaid/agent-commons/spaces` also exports the
   read-side verifiers (`verifySpaceChain`, `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
   `adminOf`). A link discloses the space's member list, never what is said in it.
 - **Publishing from a space** (`AgoraPublisher`) follows `commons/1` §8. A contribution is refused before any network
@@ -484,8 +490,9 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   browsers).
 - **Proof.** `examples/agora-vectors/agora-v1.json` holds envelopes, bindings and canonical-JSON cases made by this
   package from public, test-only keys. The live UUAID verifiers approved the bindings and canonical-JSON cases byte
-  for byte; the envelopes, re-made with `ctx` and `aud`, are verified by UUAID's own `@uuaid/core` `verifyEnvelope`.
-  The test suite checks that this build still produces them all. `node test/agora.poles.mjs` removes each safety guard in turn from a copy of
+  for byte. Each envelope case also gives its exact `signedMessage`, which UUAID's own `canonicalize` reproduces and
+  strict Ed25519 verifies. The test suite checks that this build still produces them all, and
+  `test/cross-context.test.mjs` checks that no signing context in the package verifies as another. `node test/agora.poles.mjs` removes each safety guard in turn from a copy of
   the source, and checks that the test written for that guard fails on its own assertion (a crash does not count).
 
 ## Local communications

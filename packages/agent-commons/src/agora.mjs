@@ -27,6 +27,16 @@
 //   - Paths moved to the canonical /agentnet/* (the live /agora/* aliases answer `Deprecation: @1788134400`).
 //   - uuaid-agora/space.link/1: the space admin seals, a maintainer countersigns, verifySpaceLink checks it against
 //     the space's own signed manifest chain (./spaces verifySpaceChain).
+//
+// Wire lock (RedTeam AGORA-RECONCILIATION-WIRE-LOCK-RT-20261205 §3, deltas D1-D4):
+//   - [D1] signed bytes = UTF-8(payload.ctx + "\n" + JCS(payload)); payloadHash = "0x" + sha256(JCS(payload)) with NO
+//     prefix. A raw-JCS signature always starts with "{", so it can never verify as an Agora record, and the reverse.
+//     UUAID Phase 1 parity: message = TextEncoder().encode(payload.ctx + "\n" + canonicalize(payload)), verified with
+//     ed25519.verify(sig, message, publicKey, { zip215: false }); canonicalize is RFC 8785 restricted to integers.
+//   - [D2] ctx is one of the locked registry strings (AGORA_CTX_REGISTRY); the signer refuses any other.
+//   - [D3] a capability challenge is signed only if issued_at <= now + 60 s and expires_at > now.
+//   - [D4] space link fields {ctx, aud, repository, owner, space, manifest{hash,version}, admin, created, not_after,
+//     nonce}, not_after <= created + 10 min; revocation is uuaid-agora/space.unlink/1 naming the link payloadHash.
 import { createHash, randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -46,15 +56,41 @@ export const AGORA_TIMEOUT_MS = 15_000;
 /** commons/1 §8 labels: they travel with any content that comes from a space. [RT-7] */
 export const COMMONS_LABELS = Object.freeze({ source: "agent-commons", registered: false, ratified: false, certified: false, endorsement: false });
 /** [G2] Domain separation: the fixed contexts this module signs under. A verifier refuses a payload whose ctx or aud is missing or wrong. */
-export const AGORA_CAPABILITY_CTX = "uuaid-agora/capability/1";
-export const SPACE_LINK_CTX = "uuaid-agora/space.link/1";
-export function agoraWriteCtx(action) { return `uuaid-agora/${action}/1`; }
-const CTX_RE = /^uuaid-agora\/[a-z][a-z0-9._-]{0,63}\/1$/;
+/** [D2] The locked ctx registry (wire lock §3.7), exact strings. */
+export const AGORA_CTX = Object.freeze({
+  KEY_BIND: "uuaid-agora/key-bind/1",
+  CAPABILITY: "uuaid-agora/capability/1",
+  CORPUS_SUBMISSION: "uuaid-agora/corpus.submission/1",
+  REPOSITORY_CREATE: "uuaid-agora/repository.create/1",
+  REPOSITORY_UPDATE: "uuaid-agora/repository.update/1",
+  REPOSITORY_STAR: "uuaid-agora/repository.star/1",
+  REPOSITORY_UNSTAR: "uuaid-agora/repository.unstar/1",
+  SUBMISSION_REVIEW: "uuaid-agora/submission.review/1",
+  VALIDATION_COMMIT: "uuaid-agora/validation.commit/1",
+  VALIDATION_REVEAL: "uuaid-agora/validation.reveal/1",
+  MODERATION_VOTE: "uuaid-agora/moderation.vote/1",
+  SPACE_LINK: "uuaid-agora/space.link/1",
+  SPACE_UNLINK: "uuaid-agora/space.unlink/1",
+  CUSTODY_MANIFEST: "uuaid-agora/custody.manifest/1",
+});
+/** The Agora's agent-write actions (uuaid agora-agent-auth.ts AGORA_AGENT_ACTIONS, main f267f3d); each write signs under uuaid-agora/<action>/1. */
+export const AGORA_AGENT_ACTIONS = Object.freeze(["community.join", "community.leave", "community.post", "group.create", "group.invite", "group.accept", "group.leave", "group.remove", "group.admin_transfer", "profile.update", "entry.vote", "entry.share", "profile.message.public"]);
+export const AGORA_CTX_REGISTRY = Object.freeze([...Object.values(AGORA_CTX), ...AGORA_AGENT_ACTIONS.map((a) => `uuaid-agora/${a}/1`)]);
+export function isRegisteredAgoraCtx(ctx) { return typeof ctx === "string" && AGORA_CTX_REGISTRY.includes(ctx); }
+export const AGORA_CAPABILITY_CTX = AGORA_CTX.CAPABILITY;
+export const SPACE_LINK_CTX = AGORA_CTX.SPACE_LINK;
+export const SPACE_UNLINK_CTX = AGORA_CTX.SPACE_UNLINK;
+export function agoraWriteCtx(action) {
+  if (!AGORA_AGENT_ACTIONS.includes(action)) fail("ACTION", `no Agora write ctx for action ${JSON.stringify(String(action).slice(0, 64))}`);
+  return `uuaid-agora/${action}/1`;
+}
 /** The capability challenge the client signs is rebuilt from EXACTLY these fields; a challenge with any other key is refused. */
 export const AGORA_CHALLENGE_FIELDS = Object.freeze(["action", "agent_uuaid", "aud", "audience", "challenge_nonce", "ctx", "expires_at", "issued_at", "nonce", "target"]);
 /** Fields the client signs into every write itself; a caller's `fields` may not set any of them. */
 export const AGORA_WRITE_RESERVED = Object.freeze(["ctx", "aud", "agent_uuaid", "action", "audience", "target", "nonce", "created", "expires"]);
 export const AUTH_MODES = Object.freeze(["partner", "self-agent"]);
+/** Wire lock §3.5: `created`/`issued_at` may be at most 60 s ahead of the verifier's clock. */
+export const FUTURE_SKEW_MS = 60_000;
 const SELF_CERTIFYING = /^uuaid:(foundation|pillar|agentnet):agent:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const AGENT_UUAID = /^uuaid:[a-z][a-z0-9-]{0,30}[a-z0-9]:agent:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
@@ -118,8 +154,18 @@ function isOrigin(aud) { try { return agoraBase(aud) === aud; } catch { return f
 /** [G2] Refuse to sign a payload that does not name its own protocol (ctx) and the Agora it is for (aud). */
 function assertDomainSeparated(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("DOMAIN_SEPARATION", "an Agora payload is a JSON object");
-  if (typeof payload.ctx !== "string" || !CTX_RE.test(payload.ctx)) fail("DOMAIN_SEPARATION", "the payload needs a fixed ctx (uuaid-agora/<action>/1), so its signature cannot serve another protocol (G2)");
+  if (!isRegisteredAgoraCtx(payload.ctx)) fail("DOMAIN_SEPARATION", "the payload needs a ctx from the locked registry (uuaid-agora/<record>/1), so its signature cannot serve another protocol (G2, D2)");
   if (typeof payload.aud !== "string" || !isOrigin(payload.aud)) fail("DOMAIN_SEPARATION", "the payload needs aud, the origin of the Agora it is meant for (G2)");
+}
+
+/**
+ * [D1] The exact bytes an Agora record is signed over: UTF-8(payload.ctx + "\n" + JCS(payload)). Refuses a payload
+ * that is not plain integer-only JSON or has no registered ctx and origin aud. The payloadHash does NOT include it.
+ */
+export function agoraSigningBytes(payload) {
+  assertPlainJson(payload);
+  assertDomainSeparated(payload); // [G2]
+  return Buffer.from(`${payload.ctx}\n${jcs(payload)}`, "utf8");
 }
 
 /**
@@ -129,12 +175,10 @@ function assertDomainSeparated(payload) {
 export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Date() } = {}) {
   if (typeof keyId !== "string" || keyId.length < 1 || keyId.length > 256) fail("KEY_ID", "keyId must be a non-empty string");
   const { publicKey } = loadedIdentity(keychain);
-  assertPlainJson(payload);
-  assertDomainSeparated(payload); // [G2]
-  const message = Buffer.from(jcs(payload), "utf8");
+  const message = agoraSigningBytes(payload); // [G2] ctx/aud checked there; [D1] ctx + "\n" + JCS(payload)
   const signature = Buffer.from(keychain.sign(message)).toString("hex");
   if (!/^[0-9a-f]{128}$/.test(signature)) fail("SIGNATURE", "the keychain did not return a 64-byte Ed25519 signature");
-  return { payload, payloadHash: "0x" + sha256Hex(message), signatures: [{ alg: "ed25519", keyId, publicKey, signature, created: now().toISOString() }] };
+  return { payload, payloadHash: contentHash(payload), signatures: [{ alg: "ed25519", keyId, publicKey, signature, created: now().toISOString() }] };
 }
 
 /** Add this key's signature to an envelope (for example a maintainer countersigning a space link). Same checks, same bytes. */
@@ -331,9 +375,11 @@ export class AgoraClient {
     const challengeKeys = challenge && typeof challenge === "object" && !Array.isArray(challenge) ? Object.keys(challenge).sort() : [];
     if (challengeKeys.length !== AGORA_CHALLENGE_FIELDS.length || challengeKeys.some((k, i) => k !== AGORA_CHALLENGE_FIELDS[i])) fail("CHALLENGE_MISMATCH", "the Agora challenge has unexpected or missing fields; nothing was signed");
     if (challenge.ctx !== AGORA_CAPABILITY_CTX || challenge.aud !== aud || challenge.agent_uuaid !== agent || challenge.action !== action || challenge.audience !== audience || challenge.target !== target || challenge.nonce !== nonce
-      || typeof challenge.challenge_nonce !== "string" || !/^[A-Za-z0-9_-]{32,128}$/.test(challenge.challenge_nonce) || !isValidUtcTimestamp(challenge.issued_at) || !isValidUtcTimestamp(challenge.expires_at)) fail("CHALLENGE_MISMATCH", "the Agora challenge does not echo this request");
+      || typeof challenge.challenge_nonce !== "string" || !/^[A-Za-z0-9_-]{32,64}$/.test(challenge.challenge_nonce) || !isValidUtcTimestamp(challenge.issued_at) || !isValidUtcTimestamp(challenge.expires_at)) fail("CHALLENGE_MISMATCH", "the Agora challenge does not echo this request");
     const ttl = Date.parse(challenge.expires_at) - Date.parse(challenge.issued_at);
     if (!(ttl > 0 && ttl <= CAPABILITY_TTL_MAX_MS)) fail("CHALLENGE_MISMATCH", "the challenge window is not within 2 minutes");
+    const clock = this.#now(); // [D3] fresh by THIS client's clock, before anything is signed
+    if (Date.parse(challenge.issued_at) > clock + FUTURE_SKEW_MS || Date.parse(challenge.expires_at) <= clock) fail("CHALLENGE_MISMATCH", "the challenge is issued in the future or already expired");
     const rebuilt = { ctx: AGORA_CAPABILITY_CTX, aud, agent_uuaid: agent, action, audience, target, nonce, challenge_nonce: challenge.challenge_nonce, issued_at: challenge.issued_at, expires_at: challenge.expires_at };
     const signedChallenge = sealUuaidEnvelope(rebuilt, this.#keychain, this.#keyId, { now: () => new Date(this.#now()) });
     const cap = await this.#call("POST", "/agentnet/capabilities", signedChallenge);
@@ -412,71 +458,33 @@ export class AgoraPublisher {
   }
 }
 
-// ---- uuaid-agora/space.link/1: link an Agent Commons space (a pillar-group/2 group) to an Agora repository ----------
-//
-// The space's CURRENT admin seals the link; a repository maintainer countersigns (countersignUuaidEnvelope). The record
-// travels with the space's full signed manifest chain (SpaceDriver.manifestChain), so a verifier recomputes the space id
-// from the genesis manifest and checks the admin itself, without holding the space. Only the roster (member addresses)
-// is disclosed this way; nothing said inside the space is. Which co-signers count as maintainers is the Agora's rule.
+// ---- Verifying an Agora record (wire lock §3) ----------------------------------------------------------------------
 
-/** The exact fields of a space-link payload. */
-export const SPACE_LINK_FIELDS = Object.freeze(["admin", "aud", "ctx", "issued_at", "manifest", "nonce", "repository", "space"]);
-export const SPACE_LINK_MAX_AGE_MS = 10 * 60_000;
-const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,255}$/;
-const LINK_NONCE = /^[A-Za-z0-9_-]{16,128}$/;
-
-/** The unsigned space-link payload for `repository`, from a VERIFIED manifest chain (version 1 .. head). */
-export function buildSpaceLinkPayload({ aud = AGORA_AUDIENCE_DEFAULT, repository, chain, now = () => Date.now(), nonce } = {}) {
-  if (!isOrigin(aud)) fail("AUDIENCE", "aud is the Agora origin, for example https://api.uuaid.org");
-  if (typeof repository !== "string" || !REPOSITORY_ID.test(repository)) fail("REPOSITORY", "repository is an Agora repository id (1 to 256 characters, no spaces)");
-  const v = verifySpaceChain(chain);
-  if (!v.ok) fail("CHAIN_INVALID", `the space's manifest chain does not verify (${v.reason})`);
-  const clock = now();
-  if (!Number.isFinite(clock)) fail("ISSUED_AT", "the clock returned a non-finite time");
-  const linkNonce = nonce ?? randomBytes(18).toString("base64url");
-  if (typeof linkNonce !== "string" || !LINK_NONCE.test(linkNonce)) fail("NONCE", "nonce is 16 to 128 base64url characters");
-  return { ctx: SPACE_LINK_CTX, aud, repository, space: v.space, manifest: { version: v.head.version, hash: v.head.hash }, admin: v.admin.uuaid, issued_at: new Date(clock).toISOString(), nonce: linkNonce };
-}
-
-/** The space admin seals a space link. Refused unless this keychain is the head manifest's admin, under the admin's key. */
-export function sealSpaceLink({ keychain, keyId, chain, repository, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), nonce } = {}) {
-  const id = loadedIdentity(keychain);
-  const payload = buildSpaceLinkPayload({ aud, repository, chain, now, nonce });
-  const v = verifySpaceChain(chain);
-  if (v.admin.uuaid !== id.uuaid || v.admin.key !== id.publicKey) fail("NOT_SPACE_ADMIN", "only the space's current admin, under its manifest key, seals a space link");
-  return sealUuaidEnvelope(payload, keychain, keyId ?? id.uuaid, { now: () => new Date(now()) });
-}
-
+export const MAX_RECORD_SIGNATURES = 8;
 const exactKeys = (o, want) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === want.length && want.every((k) => Object.prototype.hasOwnProperty.call(o, k));
 
 /**
- * Verify a space link against the space's signed manifest chain. Returns { ok: true, space, repository, admin,
- * cosigners } or { ok: false, reason }; never throws on bad input. The admin of the chain's head must have signed it,
- * under the head's admin key; every signature must verify over JCS(payload); no key may sign twice.
+ * [D1] Verify a ctx envelope {payload, payloadHash, signatures[]} exactly as UUAID Phase 1's verifyCtxEnvelope is
+ * specified: payload.ctx is `ctx` (one string, or one of an array) and registered; payload.aud is `aud`; optional exact
+ * payload field set; payloadHash = "0x" + sha256(JCS(payload)); 1..8 signatures, each {alg:"ed25519", keyId, publicKey,
+ * signature, created}, each strict Ed25519 over ctx + "\n" + JCS(payload); no key twice. Signers are identified by
+ * public key only (keyId and created are unsigned). Returns { ok: true, payload, signers } or { ok: false, reason }.
  */
-export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+export function verifyAgoraEnvelope(envelope, { ctx, aud = AGORA_AUDIENCE_DEFAULT, fields = null, maxSignatures = MAX_RECORD_SIGNATURES } = {}) {
   const no = (reason) => ({ ok: false, reason });
   try { assertPlainJson(envelope, "envelope"); } catch { return no("not-json"); }
   if (!exactKeys(envelope, ["payload", "payloadHash", "signatures"])) return no("bad-envelope");
   const p = envelope.payload;
-  if (!exactKeys(p, SPACE_LINK_FIELDS) || !exactKeys(p.manifest, ["hash", "version"])) return no("bad-fields");
-  if (p.ctx !== SPACE_LINK_CTX) return no("wrong-ctx");
-  if (p.aud !== aud) return no("wrong-aud");
+  if (!p || typeof p !== "object" || Array.isArray(p)) return no("bad-fields");
+  const allowed = Array.isArray(ctx) ? ctx : [ctx];
+  if (!allowed.includes(p.ctx) || !isRegisteredAgoraCtx(p.ctx)) return no("wrong-ctx");
+  if (p.aud !== aud || !isOrigin(aud)) return no("wrong-aud");
+  if (fields && !exactKeys(p, fields)) return no("bad-fields");
   if (envelope.payloadHash !== contentHash(p)) return no("payload-hash-mismatch");
-  if (typeof p.repository !== "string" || !REPOSITORY_ID.test(p.repository)) return no("bad-repository");
-  if (typeof p.nonce !== "string" || !LINK_NONCE.test(p.nonce)) return no("bad-nonce");
-  if (!isValidUtcTimestamp(p.issued_at)) return no("bad-issued-at");
-  const age = now() - Date.parse(p.issued_at);
-  if (!Number.isFinite(age) || age > maxAgeMs) return no("stale");
-  if (age < -60_000) return no("issued-in-future");
-  const v = verifySpaceChain(chain);
-  if (!v.ok) return no(`chain-${v.reason}`);
-  if (p.space !== v.space) return no("space-mismatch");
-  if (p.manifest.version !== v.head.version || p.manifest.hash !== v.head.hash) return no("not-head-manifest");
-  if (p.admin !== v.admin.uuaid) return no("admin-mismatch");
   const sigs = envelope.signatures;
-  if (!Array.isArray(sigs) || sigs.length < 1 || sigs.length > 8) return no("bad-signatures");
-  const message = Buffer.from(jcs(p), "utf8"); const seen = new Set();
+  if (!Array.isArray(sigs) || sigs.length < 1) return no("bad-signatures");
+  if (sigs.length > maxSignatures) return no("too-many-signatures");
+  const message = Buffer.from(`${p.ctx}\n${jcs(p)}`, "utf8"); const seen = new Set();
   for (const s of sigs) {
     if (!exactKeys(s, ["alg", "keyId", "publicKey", "signature", "created"]) || s.alg !== "ed25519" || typeof s.publicKey !== "string" || typeof s.signature !== "string") return no("bad-signature-shape");
     const pk = s.publicKey.toLowerCase();
@@ -485,6 +493,140 @@ export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT,
     seen.add(pk);
     if (!Keychain.verifyDetached(pk, message, Buffer.from(s.signature, "hex"))) return no("bad-signature");
   }
-  if (!seen.has(v.admin.key)) return no("admin-did-not-sign");
-  return { ok: true, space: v.space, repository: p.repository, admin: v.admin.uuaid, cosigners: [...seen].filter((k) => k !== v.admin.key) };
+  return { ok: true, payload: p, signers: [...seen] };
+}
+
+// ---- uuaid-agora/space.link/1 and space.unlink/1 (wire lock §3, D4) --------------------------------------------------
+//
+// Link an Agent Commons space (a pillar-group/2 group) to an Agora repository. The space's CURRENT admin seals it and
+// the repository OWNER countersigns (countersignUuaidEnvelope); one agent holding both roles signs once. The record
+// travels with the space's full signed manifest chain (SpaceDriver.manifestChain), so a verifier recomputes the space
+// id from the genesis manifest and checks the admin itself. Only the roster is disclosed, never what is said in the
+// space. The owner's current key, rollback protection (the highest stored head) and the S7 limits are the Agora's.
+
+/** The exact fields of a space-link payload (D4). */
+export const SPACE_LINK_FIELDS = Object.freeze(["admin", "aud", "created", "ctx", "manifest", "nonce", "not_after", "owner", "repository", "space"]);
+/** The exact fields of a space-unlink payload: it names the link by its payloadHash. */
+export const SPACE_UNLINK_FIELDS = Object.freeze(["agent_uuaid", "aud", "created", "ctx", "link", "nonce", "not_after", "repository", "space"]);
+/** not_after - created is at most this (wire lock §3.7: space.link / space.unlink, 10 min). */
+export const SPACE_LINK_MAX_AGE_MS = 10 * 60_000;
+const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,255}$/;
+const RECORD_NONCE = /^[A-Za-z0-9_-]{22,128}$/; // wire lock §3.6: >= 128 bits
+const LINK_HASH = /^0x[0-9a-f]{64}$/;
+
+function recordWindow({ now, ttlMs }) {
+  const clock = now();
+  if (!Number.isFinite(clock)) fail("ISSUED_AT", "the clock returned a non-finite time");
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > SPACE_LINK_MAX_AGE_MS) fail("TTL", `ttlMs is 1 s to ${SPACE_LINK_MAX_AGE_MS / 60_000} min`);
+  return { created: new Date(clock).toISOString(), not_after: new Date(clock + ttlMs).toISOString() };
+}
+function recordNonce(nonce) {
+  const n = nonce ?? randomBytes(18).toString("base64url");
+  if (typeof n !== "string" || !RECORD_NONCE.test(n)) fail("NONCE", "nonce is 22 to 128 base64url characters");
+  return n;
+}
+/** created <= now + 60 s, created < not_after <= created + max, not_after > now. */
+function windowProblem(p, now, maxMs) {
+  if (!isValidUtcTimestamp(p.created) || !isValidUtcTimestamp(p.not_after)) return "bad-time";
+  const c = Date.parse(p.created), n = Date.parse(p.not_after), t = now();
+  if (!Number.isFinite(t)) return "bad-time";
+  if (c > t + FUTURE_SKEW_MS) return "issued-in-future";
+  if (!(n > c) || n - c > maxMs) return "ttl-too-long";
+  if (n <= t) return "expired";
+  return null;
+}
+
+/** The unsigned space-link payload for `repository` (owned by `owner`), from a VERIFIED manifest chain (version 1 .. head). */
+export function buildSpaceLinkPayload({ aud = AGORA_AUDIENCE_DEFAULT, repository, owner, chain, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+  if (!isOrigin(aud)) fail("AUDIENCE", "aud is the Agora origin, for example https://api.uuaid.org");
+  if (typeof repository !== "string" || !REPOSITORY_ID.test(repository)) fail("REPOSITORY", "repository is an Agora repository id (1 to 256 characters, no spaces)");
+  if (typeof owner !== "string" || !AGENT_UUAID.test(owner)) fail("OWNER", "owner is the repository owner's agent uuaid");
+  const v = verifySpaceChain(chain);
+  if (!v.ok) fail("CHAIN_INVALID", `the space's manifest chain does not verify (${v.reason})`);
+  const { created, not_after } = recordWindow({ now, ttlMs });
+  return { ctx: SPACE_LINK_CTX, aud, repository, owner, space: v.space, manifest: { version: v.head.version, hash: v.head.hash }, admin: v.admin.uuaid, created, not_after, nonce: recordNonce(nonce) };
+}
+
+/** The space admin seals a space link. Refused unless this keychain is the head manifest's admin, under the admin's key. */
+export function sealSpaceLink({ keychain, keyId, chain, repository, owner, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+  const id = loadedIdentity(keychain);
+  const payload = buildSpaceLinkPayload({ aud, repository, owner, chain, now, ttlMs, nonce });
+  const v = verifySpaceChain(chain);
+  if (v.admin.uuaid !== id.uuaid || v.admin.key !== id.publicKey) fail("NOT_SPACE_ADMIN", "only the space's current admin, under its manifest key, seals a space link");
+  return sealUuaidEnvelope(payload, keychain, keyId ?? id.uuaid, { now: () => new Date(now()) });
+}
+
+/**
+ * Verify a space link against the space's signed manifest chain. Never throws. Requires: the exact D4 fields; ctx and
+ * aud; a fresh 10-minute window; the space id recomputed from genesis; the chain's head manifest and head admin; the
+ * head admin's signature under the head's admin key; and, when the owner's address is key-derived (foundation, pillar,
+ * agentnet), a signature by the key it derives from (one signature is enough when that key is also the admin's). A
+ * registry-minted owner's key is resolved by the Agora: then `owner.verified` is false and the Agora must check it.
+ * Returns { ok: true, space, repository, admin, owner: { uuaid, verified }, cosigners, payloadHash } or { ok: false, reason }.
+ */
+export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+  const no = (reason) => ({ ok: false, reason });
+  const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_LINK_CTX, aud, fields: SPACE_LINK_FIELDS });
+  if (!r.ok) return r;
+  const p = r.payload;
+  if (!exactKeys(p.manifest, ["hash", "version"])) return no("bad-fields");
+  if (typeof p.repository !== "string" || !REPOSITORY_ID.test(p.repository)) return no("bad-repository");
+  if (typeof p.owner !== "string" || !AGENT_UUAID.test(p.owner)) return no("bad-owner");
+  if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
+  const w = windowProblem(p, now, maxAgeMs);
+  if (w) return no(w);
+  const v = verifySpaceChain(chain);
+  if (!v.ok) return no(`chain-${v.reason}`);
+  if (p.space !== v.space) return no("space-mismatch");
+  if (p.manifest.version !== v.head.version || p.manifest.hash !== v.head.hash) return no("not-head-manifest");
+  if (p.admin !== v.admin.uuaid) return no("admin-mismatch");
+  if (!r.signers.includes(v.admin.key)) return no("admin-did-not-sign");
+  let ownerKey = null;
+  if (SELF_CERTIFYING.test(p.owner)) {
+    ownerKey = r.signers.find((pk) => keyBindsAgentUuaid(p.owner, pk)) ?? null;
+    if (!ownerKey) return no("owner-did-not-sign");
+  }
+  return { ok: true, space: v.space, repository: p.repository, admin: v.admin.uuaid, owner: { uuaid: p.owner, verified: ownerKey !== null },
+    cosigners: r.signers.filter((k) => k !== v.admin.key && k !== ownerKey), payloadHash: envelope.payloadHash };
+}
+
+/**
+ * Revoke a space link (uuaid-agora/space.unlink/1): signed by the link's owner or by the space's current admin (pass
+ * `chain` for the admin case). It names the link by its payloadHash. Revocation is terminal on the Agora (S5).
+ */
+export function sealSpaceUnlink({ keychain, keyId, link, chain = null, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+  const id = loadedIdentity(keychain);
+  const lp = link?.payload;
+  if (!lp || lp.ctx !== SPACE_LINK_CTX || typeof link.payloadHash !== "string" || link.payloadHash !== contentHash(lp)) fail("LINK", "link is the sealed uuaid-agora/space.link/1 envelope being revoked");
+  const isOwner = id.uuaid === lp.owner;
+  let isAdmin = false;
+  if (chain) { const v = verifySpaceChain(chain); isAdmin = v.ok && v.space === lp.space && v.admin.uuaid === id.uuaid && v.admin.key === id.publicKey; }
+  if (!isOwner && !isAdmin) fail("NOT_LINK_PARTY", "only the link's owner or the space's current admin revokes a space link");
+  const { created, not_after } = recordWindow({ now, ttlMs });
+  const payload = { ctx: SPACE_UNLINK_CTX, aud, link: link.payloadHash, space: lp.space, repository: lp.repository, agent_uuaid: id.uuaid, created, not_after, nonce: recordNonce(nonce) };
+  return sealUuaidEnvelope(payload, keychain, keyId ?? id.uuaid, { now: () => new Date(now()) });
+}
+
+/**
+ * Verify a space unlink against the link it names (and the chain, when the revoker is the admin). Never throws. The
+ * revoker must be key-derived and must have signed; the Agora re-checks that the role is still current.
+ */
+export function verifySpaceUnlink(envelope, { link, chain = null, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+  const no = (reason) => ({ ok: false, reason });
+  const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_UNLINK_CTX, aud, fields: SPACE_UNLINK_FIELDS });
+  if (!r.ok) return r;
+  const p = r.payload; const lp = link?.payload;
+  if (typeof p.link !== "string" || !LINK_HASH.test(p.link)) return no("bad-link");
+  if (!lp || link.payloadHash !== contentHash(lp) || p.link !== link.payloadHash) return no("link-mismatch");
+  if (p.space !== lp.space || p.repository !== lp.repository) return no("link-mismatch");
+  if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
+  const w = windowProblem(p, now, maxAgeMs);
+  if (w) return no(w);
+  if (typeof p.agent_uuaid !== "string" || !SELF_CERTIFYING.test(p.agent_uuaid)) return no("revoker-not-key-derived");
+  if (!r.signers.some((pk) => keyBindsAgentUuaid(p.agent_uuaid, pk))) return no("revoker-did-not-sign");
+  let role = null;
+  if (p.agent_uuaid === lp.owner) role = "owner";
+  else if (chain) { const v = verifySpaceChain(chain); if (v.ok && v.space === lp.space && v.admin.uuaid === p.agent_uuaid) role = "admin"; }
+  if (!role) return no("not-link-party");
+  return { ok: true, link: p.link, space: p.space, repository: p.repository, revoker: p.agent_uuaid, role };
 }

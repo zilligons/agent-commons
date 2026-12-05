@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildVectors } from "../scripts/generate-agora-vectors.mjs";
+import { jcs } from "../src/pillar.mjs";
 
 const shipped = JSON.parse(readFileSync(new URL("../examples/agora-vectors/agora-v1.json", import.meta.url), "utf8"));
 
@@ -14,6 +15,8 @@ test("agora vectors: this build reproduces every oracle-approved byte (envelopes
   for (const [i, c] of now.cases.entries()) {
     assert.deepEqual(c.envelope, shipped.cases[i].envelope, `envelope ${c.namespace}`);
     assert.deepEqual(c.binding, shipped.cases[i].binding, `binding ${c.namespace}`);
+    assert.equal(c.signedMessage, shipped.cases[i].signedMessage, `signed message ${c.namespace}`);
+    assert.equal(c.signedMessage, `${c.envelope.payload.ctx}\n${jcs(c.envelope.payload)}`, "D1: ctx + newline + JCS");
   }
   assert.deepEqual(now.jcs, shipped.jcs);
 });

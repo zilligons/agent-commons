@@ -16,10 +16,13 @@ import {
   agoraEgressAllowed, COMMONS_LABELS, BINDING_MAX_AGE_MS, IDENTITY_BINDING_TYPE, AGORA_REQUEST_HEADERS, PARTNER_KEY_MIN_LENGTH,
   AGORA_CAPABILITY_CTX, AGORA_CHALLENGE_FIELDS, AGORA_WRITE_RESERVED, SPACE_LINK_CTX, SPACE_LINK_MAX_AGE_MS,
   buildSpaceLinkPayload, sealSpaceLink, countersignUuaidEnvelope, verifySpaceLink,
+  AGORA_CTX, AGORA_CTX_REGISTRY, AGORA_AGENT_ACTIONS, agoraSigningBytes, agoraWriteCtx, verifyAgoraEnvelope, sealSpaceUnlink, verifySpaceUnlink,
+  SPACE_UNLINK_CTX, FUTURE_SKEW_MS,
 } from "../src/agora.mjs";
 import { verifyDocument, signDocument, BASE_PROTOCOL } from "../src/profiles.mjs";
 import { parseIdentityAuthHeader, identityRequestDescriptor, identityRequestBodyHash, verifyIdentityRequest } from "../src/relay/auth.mjs";
 import { RosterStore, adminCreate, adminChange } from "../src/spaces/pillar-group.mjs";
+import { newRecord } from "../src/vendor/pillar/groups-v2.mjs";
 
 const key = (ns = "agentnet") => { const k = new Keychain("unused"); k._identity = Keychain.generate({ uuaidNamespace: ns }); return k; };
 const REG = "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
@@ -39,7 +42,7 @@ async function stubAgora(t, { boundKeyId = "ac-k1", agent = REG, keychain, mode 
   const pub = keychain._identity.publicKeyHex;
   const verifyEnv = (env) => env && env.payloadHash === contentHash(env.payload) && env.signatures.length === 1
     && env.signatures[0].alg === "ed25519" && env.signatures[0].keyId === boundKeyId && env.signatures[0].publicKey === pub
-    && ed25519Verify(pub, Buffer.from(jcs(env.payload), "utf8"), env.signatures[0].signature);
+    && ed25519Verify(pub, Buffer.from(`${env.payload.ctx}\n${jcs(env.payload)}`, "utf8"), env.signatures[0].signature); // D1
   let origin = "";
   const server = createServer(async (req, res) => {
     let raw = ""; for await (const c of req) raw += c;
@@ -97,12 +100,12 @@ const client = (k, url, extra = {}) => new AgoraClient({ url, keychain: k, keyId
 
 test("a key-derived identity seals a @uuaid/core envelope: payloadHash = 0x sha256(JCS), Ed25519 over the JCS bytes", () => {
   const k = key();
-  const env = sealUuaidEnvelope({ b: 1, a: "x", n: { z: true, y: null }, ctx: "uuaid-agora/test/1", aud: "https://api.uuaid.org" }, k, "ac-k1", { now: () => new Date("2026-11-09T09:00:00.000Z") });
-  const bytes = Buffer.from('{"a":"x","aud":"https://api.uuaid.org","b":1,"ctx":"uuaid-agora/test/1","n":{"y":null,"z":true}}', "utf8");
+  const env = sealUuaidEnvelope({ b: 1, a: "x", n: { z: true, y: null }, ctx: "uuaid-agora/community.post/1", aud: "https://api.uuaid.org" }, k, "ac-k1", { now: () => new Date("2026-11-09T09:00:00.000Z") });
+  const bytes = Buffer.from('{"a":"x","aud":"https://api.uuaid.org","b":1,"ctx":"uuaid-agora/community.post/1","n":{"y":null,"z":true}}', "utf8");
   assert.equal(env.payloadHash, "0x" + createHash("sha256").update(bytes).digest("hex"), "RT4-JCS-canonical-key-order");
   assert.deepEqual(Object.keys(env.signatures[0]), ["alg", "keyId", "publicKey", "signature", "created"]);
   assert.equal(env.signatures[0].alg, "ed25519"); assert.equal(env.signatures[0].created, "2026-11-09T09:00:00.000Z");
-  assert.equal(ed25519Verify(k._identity.publicKeyHex, bytes, env.signatures[0].signature), true);
+  assert.equal(ed25519Verify(k._identity.publicKeyHex, Buffer.concat([Buffer.from("uuaid-agora/community.post/1\n", "utf8"), bytes]), env.signatures[0].signature), true, "D1: over ctx + newline + JCS");
 });
 
 test("sealUuaidEnvelope refuses non-JSON values the server would canonicalize differently, before signing", () => {
@@ -278,7 +281,7 @@ test("V1-F2: a sparse array (or an array with extra properties) is refused befor
   const extra = [1]; extra.note = "x";
   for (const bad of [{ items: new Array(1) }, { items: [1, , 3] }, { items: extra }]) assert.throws(() => sealUuaidEnvelope(bad, spy, "ac-k1"), code("NOT_JSON"), "V1-F2-sparse-array-refused");
   assert.equal(signed, 0, "nothing signed");
-  const dense = sealUuaidEnvelope({ aud: "https://api.uuaid.org", ctx: "uuaid-agora/test/1", items: [null] }, k, "ac-k1"); // keys in JCS order, so JSON.stringify must equal JCS
+  const dense = sealUuaidEnvelope({ aud: "https://api.uuaid.org", ctx: "uuaid-agora/community.post/1", items: [null] }, k, "ac-k1"); // keys in JCS order, so JSON.stringify must equal JCS
   assert.equal(jcs(dense.payload), JSON.stringify(dense.payload), "positive control: the signed JCS bytes equal the bytes sent");
 });
 
@@ -348,11 +351,12 @@ test("G2 cross-protocol: a challenge with any extra or missing field is refused 
 test("G2: sealUuaidEnvelope signs only a payload that names its ctx and its aud", () => {
   const k = key(); const spy = spyOn(k);
   for (const bad of [{ a: 1 }, { ctx: "uuaid-agora/x/1" }, { aud: "https://api.uuaid.org" }, { ctx: "agent-commons/1", aud: "https://api.uuaid.org" },
-    { ctx: "uuaid-agora/x/1", aud: "http://api.uuaid.org" }, { ctx: "uuaid-agora/x/1", aud: "https://api.uuaid.org/path" }, { ctx: "uuaid-agora/x/2", aud: "https://api.uuaid.org" }]) {
+    { ctx: "uuaid-agora/community.post/1", aud: "http://api.uuaid.org" }, { ctx: "uuaid-agora/community.post/1", aud: "https://api.uuaid.org/path" },
+    { ctx: "uuaid-agora/community.post/1", aud: "https://api.uuaid.org/" }, { ctx: "uuaid-agora/x/1", aud: "https://api.uuaid.org" }, { ctx: "uuaid-agora/x/2", aud: "https://api.uuaid.org" }]) {
     assert.throws(() => sealUuaidEnvelope(bad, spy, "ac-k1"), code("DOMAIN_SEPARATION"), "G2-ctx-and-aud-required");
   }
   assert.equal(spy.signed, 0, "nothing signed");
-  assert.doesNotThrow(() => sealUuaidEnvelope({ ctx: "uuaid-agora/x/1", aud: "https://api.uuaid.org" }, k, "ac-k1"), "positive control");
+  assert.doesNotThrow(() => sealUuaidEnvelope({ ctx: "uuaid-agora/community.post/1", aud: "https://api.uuaid.org" }, k, "ac-k1"), "positive control");
 });
 
 test("G2: every write is signed under its own ctx and aud, and a caller's fields can never set a signed field", async (t) => {
@@ -442,28 +446,156 @@ function spaceChain({ admin, invited, alsoInvite }) {
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
-test("SPACE-LINK: the space admin seals, a maintainer countersigns, verifySpaceLink checks it against the space's own chain", () => {
-  const admin = key("agentnet"), member = key(), maint = key(), third = key();
+// ---- Wire lock (RedTeam AGORA-RECONCILIATION-WIRE-LOCK-RT-20261205): D1 prefixed bytes, D2 registry, D3 freshness ----
+
+test("D1: an Agora record is signed over ctx + newline + JCS(payload); a raw-JCS signature never verifies, and the reverse", () => {
+  const k = key(); const pub = k._identity.publicKeyHex;
+  const payload = { ctx: AGORA_CTX.REPOSITORY_STAR, aud: "https://api.uuaid.org", agent_uuaid: k._identity.uuaid, repository: "repo:demo.alpha", created: "2026-12-05T18:00:00.000Z", not_after: "2026-12-05T19:00:00.000Z", nonce: "n".repeat(24) };
+  const env = sealUuaidEnvelope(payload, k, "k1");
+  const prefixed = Buffer.from(`${AGORA_CTX.REPOSITORY_STAR}\n${jcs(payload)}`, "utf8");
+  assert.equal(Buffer.compare(agoraSigningBytes(payload), prefixed), 0, "D1-prefixed-bytes");
+  assert.equal(ed25519Verify(pub, prefixed, env.signatures[0].signature), true, "D1-prefixed-bytes");
+  assert.equal(ed25519Verify(pub, Buffer.from(jcs(payload), "utf8"), env.signatures[0].signature), false, "the same signature does not verify over raw JCS");
+  assert.equal(env.payloadHash, "0x" + createHash("sha256").update(jcs(payload)).digest("hex"), "payloadHash has NO prefix");
+  assert.equal(verifyAgoraEnvelope(env, { ctx: AGORA_CTX.REPOSITORY_STAR }).ok, true, "D1-verifier-accepts-prefixed");
+  // A raw-JCS signature (what @uuaid/core sealEnvelope and every unprefixed signer produce) is refused.
+  const raw = { ...env, signatures: [{ ...env.signatures[0], signature: Buffer.from(k.sign(Buffer.from(jcs(payload), "utf8"))).toString("hex") }] };
+  assert.equal(verifyAgoraEnvelope(raw, { ctx: AGORA_CTX.REPOSITORY_STAR }).reason, "bad-signature", "D1-raw-jcs-refused");
+  // A signature made under ANOTHER ctx prefix over the same object is refused, even when payload.ctx is rewritten to match.
+  const other = Buffer.from(`${AGORA_CTX.REPOSITORY_UNSTAR}\n${jcs(payload)}`, "utf8");
+  const swapped = { ...env, signatures: [{ ...env.signatures[0], signature: Buffer.from(k.sign(other)).toString("hex") }] };
+  assert.equal(verifyAgoraEnvelope(swapped, { ctx: AGORA_CTX.REPOSITORY_STAR }).reason, "bad-signature");
+  assert.equal(verifyAgoraEnvelope(env, { ctx: AGORA_CTX.REPOSITORY_UNSTAR }).reason, "wrong-ctx");
+});
+
+test("D2: only the locked registry's ctx strings are ever signed", () => {
+  const k = key(); const spy = spyOn(k);
+  assert.equal(AGORA_CTX_REGISTRY.length, Object.keys(AGORA_CTX).length + AGORA_AGENT_ACTIONS.length);
+  for (const ctx of AGORA_CTX_REGISTRY) assert.doesNotThrow(() => sealUuaidEnvelope({ ctx, aud: "https://api.uuaid.org" }, k, "k1"), ctx);
+  for (const ctx of ["uuaid-agora/x/1", "uuaid-agora/community.post/2", "uuaid-agora/space.link/1 ", "uuaid.agora.space-link.v1", "uuaid-agora/capability/1\n"]) {
+    assert.throws(() => sealUuaidEnvelope({ ctx, aud: "https://api.uuaid.org" }, spy, "k1"), code("DOMAIN_SEPARATION"), `D2-unregistered-ctx-refused ${JSON.stringify(ctx)}`);
+  }
+  assert.equal(spy.signed, 0, "nothing signed");
+  assert.equal(agoraWriteCtx("community.post"), "uuaid-agora/community.post/1");
+  assert.throws(() => agoraWriteCtx("repository.delete"), code("ACTION"));
+});
+
+test("D3: a capability challenge issued in the future, or already expired, is refused before anything is signed", async (t) => {
+  const k = key(); const spy = spyOn(k); const stub = await stubAgora(t, { keychain: k });
+  const late = client(spy, stub.url, { now: () => Date.now() + 3 * 60_000 }); // the challenge's expires_at is already past
+  await assert.rejects(late.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("CHALLENGE_MISMATCH"), "D3-expired-challenge-refused");
+  const early = client(spy, stub.url, { now: () => Date.now() - FUTURE_SKEW_MS - 30_000 }); // issued_at is > 60 s ahead of this clock
+  await assert.rejects(early.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("CHALLENGE_MISMATCH"), "D3-future-challenge-refused");
+  assert.equal(spy.signed, 0, "nothing signed");
+  assert.equal(stub.seen.filter((x) => x.url === "/agentnet/capabilities").length, 0, "no signed challenge left the client");
+});
+
+// ---- D4/D6: uuaid-agora/space.link/1 and space.unlink/1 ----
+
+// A second store holding only the genesis of an existing space, to build a competing version 2 (a fork).
+function forkAtGenesis({ admin, genesis, alsoInvite }) {
+  const home = mkdtempSync(join(tmpdir(), "ac-fork-")); const store = new RosterStore(home);
+  try {
+    store.save(newRecord([genesis]));
+    const next = adminChange({ store, mailbox: null, keychain: admin, groupId: genesis.id, action: "invite", opts: { member: { uuaid: alsoInvite._identity.uuaid, key: alsoInvite._identity.publicKeyHex } } });
+    return structuredClone(next.rec.chain);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const NOW = Date.parse("2026-12-05T18:00:00.000Z"); const at = () => NOW; const REPO = "repo:demo.alpha";
+function linked() {
+  const admin = key("agentnet"), member = key(), owner = key(), third = key();
   const chain = spaceChain({ admin, invited: member, alsoInvite: third });
-  const now = Date.parse("2026-12-05T18:00:00.000Z"); const clock = () => now; const repo = "uuaid:agentnet:agent:demo/repo";
-  const sealed = sealSpaceLink({ keychain: admin, chain, repository: repo, now: clock });
+  const sealed = sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: at });
+  const both = countersignUuaidEnvelope(sealed, owner, "owner-k1", { now: () => new Date(NOW) });
+  return { admin, member, owner, third, chain, sealed, both };
+}
+const resign = (payload, ...keys) => keys.slice(1).reduce((env, k2) => countersignUuaidEnvelope(env, k2, "k"), sealUuaidEnvelope(payload, keys[0], "k"));
+
+test("SPACE-LINK D4: the space admin seals, the repository owner countersigns, verifySpaceLink checks it against the chain", () => {
+  const { admin, owner, chain, sealed, both } = linked();
+  assert.deepEqual(Object.keys(sealed.payload).sort(), ["admin", "aud", "created", "ctx", "manifest", "nonce", "not_after", "owner", "repository", "space"]);
   assert.equal(sealed.payload.ctx, SPACE_LINK_CTX); assert.equal(sealed.payload.manifest.version, 2);
-  const both = countersignUuaidEnvelope(sealed, maint, "maint-k1", { now: () => new Date(now) });
-  const v = verifySpaceLink(both, { chain, now: clock });
+  assert.equal(Date.parse(sealed.payload.not_after) - Date.parse(sealed.payload.created), SPACE_LINK_MAX_AGE_MS);
+  const v = verifySpaceLink(both, { chain, now: at });
   assert.equal(v.ok, true, `SPACE-LINK-valid ${v.reason ?? ""}`);
-  assert.equal(v.admin, admin._identity.uuaid); assert.deepEqual(v.cosigners, [maint._identity.publicKeyHex]); assert.equal(v.repository, repo);
-  // Refusals, each for one reason.
-  assert.throws(() => sealSpaceLink({ keychain: maint, chain, repository: repo, now: clock }), code("NOT_SPACE_ADMIN"));
-  const byMaintOnly = sealUuaidEnvelope(buildSpaceLinkPayload({ repository: repo, chain, now: clock }), maint, "maint-k1");
-  assert.equal(verifySpaceLink(byMaintOnly, { chain, now: clock }).reason, "admin-did-not-sign", "SPACE-LINK-non-admin-refused");
-  assert.equal(verifySpaceLink(both, { chain, now: clock, aud: "https://other.example" }).reason, "wrong-aud");
-  assert.equal(verifySpaceLink({ ...both, payload: { ...both.payload, repository: "other/repo" } }, { chain, now: clock }).reason, "payload-hash-mismatch");
-  assert.equal(verifySpaceLink({ ...both, payload: { ...both.payload, extra: 1 } }, { chain, now: clock }).reason, "bad-fields");
-  assert.equal(verifySpaceLink(both, { chain: chain.slice(0, 1), now: clock }).reason, "not-head-manifest", "a link names the chain's head");
-  assert.equal(verifySpaceLink(both, { chain: spaceChain({ admin, invited: member }), now: clock }).reason, "space-mismatch", "another space's chain");
-  assert.equal(verifySpaceLink(both, { chain, now: () => now + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "stale");
+  assert.equal(v.admin, admin._identity.uuaid); assert.deepEqual(v.owner, { uuaid: owner._identity.uuaid, verified: true }); assert.deepEqual(v.cosigners, []);
+  // One agent in both roles signs once (S2).
+  const solo = sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: admin._identity.uuaid, now: at });
+  assert.equal(verifySpaceLink(solo, { chain, now: at }).ok, true, "admin who is also the owner signs once");
+  // A registry-minted owner's key is the Agora's to resolve: verified is false, and the Agora must check it.
+  const reg = sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: "uuaid:zilligon:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", now: at });
+  assert.deepEqual(verifySpaceLink(reg, { chain, now: at }).owner, { uuaid: "uuaid:zilligon:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", verified: false });
+  assert.throws(() => sealSpaceLink({ keychain: owner, chain, repository: REPO, owner: owner._identity.uuaid, now: at }), code("NOT_SPACE_ADMIN"));
+  assert.throws(() => countersignUuaidEnvelope(both, owner, "again"), code("ENVELOPE"), "a key signs once");
+});
+
+test("SPACE-LINK D6: every named negative is refused for its own reason", () => {
+  const { admin, member, owner, third, chain, sealed, both } = linked();
+  const p = both.payload; const refuse = (env, opts = {}) => verifySpaceLink(env, { chain, now: at, ...opts }).reason;
+  // S-T1: one signature missing (the owner's).
+  assert.equal(refuse(sealed), "owner-did-not-sign", "S-T1-owner-signature-missing");
+  // S-T2: an admin of a different space signs instead of this space's admin.
+  const otherAdmin = key("agentnet"); spaceChain({ admin: otherAdmin, invited: key() });
+  assert.equal(refuse(resign(p, otherAdmin, owner)), "admin-did-not-sign", "S-T2-admin-of-another-space");
+  // Signed by a non-admin key only.
+  assert.equal(refuse(resign(p, owner)), "admin-did-not-sign", "SPACE-LINK-non-admin-refused");
+  assert.equal(refuse(resign(p, member, owner)), "admin-did-not-sign");
+  // S-T4: a broken previous hash in the chain.
+  const broken = structuredClone(chain); broken[1].prev = "f".repeat(64);
+  assert.match(refuse(both, { chain: broken }), /^chain-/, "S-T4-broken-previous-hash");
+  // S-T5: two competing version-2 heads (a fork). The link names head A; head B, or both, are refused.
+  const forkB = forkAtGenesis({ admin, genesis: chain[0], alsoInvite: key() });
+  assert.equal(forkB[1].version, 2); assert.notEqual(forkB[1].sig.signature, chain[1].sig.signature);
+  assert.equal(refuse(both, { chain: forkB }), "not-head-manifest", "S-T5-fork-other-head");
+  assert.match(refuse(both, { chain: [chain[0], chain[1], forkB[1]] }), /^chain-/, "S-T5-fork-both-heads");
+  // A link names the chain's head: an older chain is refused.
+  assert.equal(chain.length, 2);
+  assert.equal(refuse(both, { chain: chain.slice(0, 1) }), "not-head-manifest", "a link names the chain's head");
+  // S-T8: unprefixed (raw JCS) bytes.
+  const rawSig = (k) => ({ alg: "ed25519", keyId: "k", publicKey: k._identity.publicKeyHex, signature: Buffer.from(k.sign(Buffer.from(jcs(p), "utf8"))).toString("hex"), created: new Date(NOW).toISOString() });
+  assert.equal(refuse({ ...both, signatures: [rawSig(admin), rawSig(owner)] }), "bad-signature", "S-T8-unprefixed-bytes");
+  // S-T9: an extra key, at the top level and inside manifest (both re-signed, so only the shape is wrong).
+  assert.equal(refuse(resign({ ...p, extra: 1 }, admin, owner)), "bad-fields", "S-T9-extra-key");
+  assert.equal(refuse(resign({ ...p, manifest: { ...p.manifest, extra: 1 } }, admin, owner)), "bad-fields", "S-T9-extra-key-in-manifest");
+  // wrong ctx: the same fields under another registered ctx.
+  assert.equal(refuse(resign({ ...p, ctx: SPACE_UNLINK_CTX }, admin, owner)), "wrong-ctx", "SPACE-LINK-wrong-ctx");
+  // issued in the future (> 60 s), expired, and a window over 10 minutes.
+  const future = countersignUuaidEnvelope(sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => NOW + 5 * 60_000 }), owner, "o");
+  assert.equal(refuse(future), "issued-in-future", "SPACE-LINK-issued-in-future");
+  assert.equal(refuse(both, { now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }), "expired", "SPACE-LINK-expired");
+  const long = { ...p, not_after: new Date(NOW + SPACE_LINK_MAX_AGE_MS + 60_000).toISOString() };
+  assert.equal(refuse(resign(long, admin, owner)), "ttl-too-long", "SPACE-LINK-window-over-10-min");
+  // More than 8 signatures.
+  const crowd = Array.from({ length: 7 }, () => key()).reduce((env, k2) => countersignUuaidEnvelope(env, k2, "k"), both);
+  assert.equal(crowd.signatures.length, 9); assert.equal(refuse(crowd), "too-many-signatures", "SPACE-LINK-over-8-signatures");
+  // A weak (small-order) or malformed cosigner key.
+  const weak = { ...both, signatures: [...both.signatures, { alg: "ed25519", keyId: "w", publicKey: "01" + "00".repeat(31), signature: "ab".repeat(64), created: new Date(NOW).toISOString() }] };
+  assert.equal(refuse(weak), "weak-or-malformed-key", "SPACE-LINK-weak-cosigner-key");
+  // Already present before the wire lock, kept.
+  assert.equal(refuse(both, { aud: "https://other.example" }), "wrong-aud");
+  assert.equal(refuse({ ...both, payload: { ...p, repository: "other/repo" } }), "payload-hash-mismatch");
+  assert.equal(refuse({ ...both, payload: { ...p, extra: 1 } }), "bad-fields");
+  assert.equal(refuse(both, { chain: spaceChain({ admin, invited: member }) }), "space-mismatch", "another space's chain");
   const forged = structuredClone(chain); forged[0].name = "renamed after signing";
-  assert.match(verifySpaceLink(both, { chain: forged, now: clock }).reason, /^chain-/);
-  assert.throws(() => countersignUuaidEnvelope(both, maint, "maint-k1"), code("ENVELOPE"), "a key signs once");
-  assert.equal(verifySpaceLink({ ...both, signatures: [...both.signatures, both.signatures[1]] }, { chain, now: clock }).reason, "duplicate-signer");
+  assert.match(refuse(both, { chain: forged }), /^chain-/);
+  assert.equal(refuse({ ...both, signatures: [...both.signatures, both.signatures[1]] }), "duplicate-signer");
+});
+
+test("SPACE-UNLINK: the owner or the space's current admin revokes, naming the link; anyone else is refused", () => {
+  const { admin, owner, third, chain, both } = linked();
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  assert.deepEqual(Object.keys(byOwner.payload).sort(), ["agent_uuaid", "aud", "created", "ctx", "link", "nonce", "not_after", "repository", "space"]);
+  assert.equal(byOwner.payload.link, both.payloadHash);
+  assert.deepEqual(verifySpaceUnlink(byOwner, { link: both, now: at }), { ok: true, link: both.payloadHash, space: both.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "SPACE-UNLINK-owner");
+  const byAdmin = sealSpaceUnlink({ keychain: admin, link: both, chain, now: at });
+  assert.equal(verifySpaceUnlink(byAdmin, { link: both, chain, now: at }).role, "admin");
+  assert.equal(verifySpaceUnlink(byAdmin, { link: both, now: at }).reason, "not-link-party", "the admin role needs the chain");
+  assert.throws(() => sealSpaceUnlink({ keychain: third, link: both, chain, now: at }), code("NOT_LINK_PARTY"));
+  // A third key signing an unlink that claims to be the owner's.
+  const claim = sealUuaidEnvelope({ ...byOwner.payload }, third, "k");
+  assert.equal(verifySpaceUnlink(claim, { link: both, now: at }).reason, "revoker-did-not-sign", "SPACE-UNLINK-forged-revoker");
+  const other = linked().both;
+  assert.equal(verifySpaceUnlink(byOwner, { link: other, now: at }).reason, "link-mismatch");
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "expired");
+  assert.equal(verifySpaceLink(byOwner, { chain, now: at }).reason, "wrong-ctx", "an unlink is never a link");
 });

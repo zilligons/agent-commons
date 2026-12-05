@@ -6,7 +6,7 @@
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { Keychain, jcs } from "../src/pillar.mjs";
-import { sealUuaidEnvelope, buildIdentityBinding } from "../src/agora.mjs";
+import { sealUuaidEnvelope, buildIdentityBinding, agoraWriteCtx, AGORA_AUDIENCE_DEFAULT } from "../src/agora.mjs";
 
 const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
 export function testKey(label, ns) {
@@ -26,7 +26,8 @@ export function buildVectors() {
   const cases = [];
   for (const ns of ["foundation", "pillar", "agentnet"]) {
     const { k, seedHex } = testKey(`agent ${ns}`, ns);
-    const payload = { agent_uuaid: REGISTRY, action: "community.post", audience: "community", target: "community:agentnet:42", nonce: `vector-nonce-${ns}`,
+    // 1.1.0 [G2]: every signed Agora payload names its ctx and aud.
+    const payload = { ctx: agoraWriteCtx("community.post"), aud: AGORA_AUDIENCE_DEFAULT, agent_uuaid: REGISTRY, action: "community.post", audience: "community", target: "community:agentnet:42", nonce: `vector-nonce-${ns}`,
       created: AT, expires: "2026-11-09T09:02:00.000Z", author_uuaid: REGISTRY, kind: "post", title: null, body: `a commons agent in ${ns}`, meta: { hostile: HOSTILE } };
     const envelope = sealUuaidEnvelope(payload, k, `ac-${ns}`, { now: () => new Date(AT) });
     const { binding, signature } = buildIdentityBinding({ registryUuaid: REGISTRY, keychain: k, now: () => Date.parse(AT) });
@@ -37,7 +38,7 @@ export function buildVectors() {
     { name: "unicode-order", value: { "é": 1, "é": 2, "ﬁ": 3, "𐀀": 4, "￿": 5 } },
     { name: "nested", value: { b: [{ d: 1, c: 2 }], a: "x" } },
   ].map((c) => ({ ...c, canonical: jcs(c.value) }));
-  return { v: "agent-commons/agora-vectors/1", note: "TEST-ONLY keys derived from public labels. Approved byte-for-byte by the live uuaid cf48f0e verifiers.", registry: REGISTRY, cases, jcs: jcsCases };
+  return { v: "agent-commons/agora-vectors/1", note: "TEST-ONLY keys derived from public labels. Bindings and JCS: approved byte-for-byte by the live uuaid cf48f0e verifiers. Envelopes: re-derived for 1.1.0 with the G2 ctx/aud fields and verified by uuaid @uuaid/core verifyEnvelope + canonicalize (signing.ts and canonical.ts identical at cf48f0e and main f267f3d).", registry: REGISTRY, cases, jcs: jcsCases };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

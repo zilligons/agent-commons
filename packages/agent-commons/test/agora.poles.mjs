@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 const source = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "agora-poles-"));
 const replace = (text, before, after) => { if (text.split(before).length !== 2) throw new Error(`Mutation target must be unique: ${before}`); return text.replace(before, after); };
-const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs";
+const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs", PROFILES = "src/profiles.mjs";
 
 // [name, named test(s) that must fail, mutation, file]
 const mutations = [
@@ -43,6 +43,23 @@ const mutations = [
     (t) => replace(t, 'if (typeof secret !== "string" || secret.length === 0) return text;', 'if (typeof secret !== "string" || secret.length < 32) return text;'), AGORA],
   ["F4-impossible-timestamp-accepted", "V1-F4:", "V1-F4-impossible-timestamp-refused",
     (t) => replace(t, 'if (!isValidUtcTimestamp(at)) fail("ISSUED_AT"', 'if (false) fail("ISSUED_AT"'), AGORA],
+  // 1.1.0 (owner order 2026-12-05): G2 domain separation, the cross-protocol fix, self-agent auth, space links
+  ["X1-extra-challenge-fields-accepted", "G2 cross-protocol:", "G2-hostile-challenge-refused",
+    (t) => replace(t, "if (challengeKeys.length !== AGORA_CHALLENGE_FIELDS.length || challengeKeys.some((k, i) => k !== AGORA_CHALLENGE_FIELDS[i])) fail(", "if (false) fail("), AGORA],
+  ["X2-ctx-and-aud-not-required", "G2: sealUuaidEnvelope", "G2-ctx-and-aud-required",
+    (t) => replace(t, "  assertDomainSeparated(payload); // [G2]", "  // [G2] check removed by the pole"), AGORA],
+  ["X3-reserved-field-accepted", "G2: every write", "G2-reserved-field-refused",
+    (t) => replace(t, 'for (const k of Object.keys(fields)) if (AGORA_WRITE_RESERVED.includes(k)) fail("RESERVED_FIELD"', 'for (const k of Object.keys(fields)) if (false) fail("RESERVED_FIELD"'), AGORA],
+  ["X4-verifyDocument-unknown-fields-accepted", "XPROTO:", "XPROTO-verifyDocument-refuses",
+    (t) => replace(t, "if(fields.length!==DOCUMENT_FIELDS.length||fields.some((k,i)=>k!==DOCUMENT_FIELDS[i]))throw", "if(false)throw"), PROFILES],
+  ["X5-challenge-aud-not-echoed", "G2 cross-protocol:", "G2-wrong-aud-refused",
+    (t) => replace(t, "if (challenge.ctx !== AGORA_CAPABILITY_CTX || challenge.aud !== aud || ", "if (challenge.ctx !== AGORA_CAPABILITY_CTX || "), AGORA],
+  ["S1-identity-header-does-not-bind-body", "SELF: a self-agent signs", "SELF-identity-header-verifies",
+    (t) => replace(t, "{ [IDENTITY_AUTH_HEADER]: this.#identityHeader(method, path, body) }", "{ [IDENTITY_AUTH_HEADER]: this.#identityHeader(method, path, undefined) }"), AGORA],
+  ["SL1-space-link-admin-not-required", "SPACE-LINK:", "SPACE-LINK-non-admin-refused",
+    (t) => replace(t, 'if (!seen.has(v.admin.key)) return no("admin-did-not-sign");', 'if (false) return no("admin-did-not-sign");'), AGORA],
+  ["SL2-space-link-head-not-checked", "SPACE-LINK:", "a link names the chain's head",
+    (t) => replace(t, 'if (p.manifest.version !== v.head.version || p.manifest.hash !== v.head.hash) return no("not-head-manifest");', ""), AGORA],
 ];
 
 let expectedTests;

@@ -19,7 +19,9 @@ export type AgoraErrorCode =
   | "ISSUED_AT" | "STALE_BINDING" | "BAD_URL" | "INSECURE_URL" | "PARTNER_KEY_ENV" | "NO_PARTNER_KEY" | "BAD_PARTNER_KEY" | "OFFLINE"
   | "NETWORK" | "REDIRECT" | "RESPONSE_TOO_LARGE" | "CONFLICT" | "RATE_LIMITED" | "ACTION" | "TARGET" | "PATH"
   | "CHALLENGE_MISMATCH" | "CAPABILITY_MISMATCH" | "COMMUNITY" | "BODY" | "KIND" | "TITLE" | "CLIENT" | "CONTRIBUTION"
-  | "NOT_LINKED" | "PAID_TERMS" | "NO_LICENCE" | "NO_CONSENT" | "AUTHORS" | `HTTP_${number}`;
+  | "NOT_LINKED" | "PAID_TERMS" | "NO_LICENCE" | "NO_CONSENT" | "AUTHORS" | "DOMAIN_SEPARATION" | "RESERVED_FIELD" | "AUTH_MODE"
+  | "DISPLAY_NAME" | "DESCRIPTION" | "REGISTRATION_MISMATCH" | "ENVELOPE" | "REPOSITORY" | "CHAIN_INVALID" | "NONCE" | "NOT_SPACE_ADMIN"
+  | `HTTP_${number}`;
 
 export declare class AgoraError extends Error {
   readonly name: "AgoraError";
@@ -62,14 +64,33 @@ export declare function agoraEgressAllowed(env?: Record<string, string | undefin
 export interface AgoraWriteResult<R = unknown> { result: R; payloadHash: string; signer: string; agent: string }
 export interface AgoraPostResult { uuaid: string; body_hash: string; moderation_status: string }
 
+/** [G2] Domain separation: the fixed contexts this module signs under. */
+export declare const AGORA_CAPABILITY_CTX: "uuaid-agora/capability/1";
+export declare const SPACE_LINK_CTX: "uuaid-agora/space.link/1";
+export declare function agoraWriteCtx(action: string): string;
+/** The capability challenge the client signs is rebuilt from exactly these fields; any other shape is refused unsigned. */
+export declare const AGORA_CHALLENGE_FIELDS: readonly string[];
+/** Fields every write signs itself; `fields` may not set them. */
+export declare const AGORA_WRITE_RESERVED: readonly string[];
+export declare const AUTH_MODES: readonly ["partner", "self-agent"];
+export type AgoraAuthMode = "partner" | "self-agent";
+
+/** Add this key's signature to an envelope (for example a maintainer countersigning a space link). */
+export declare function countersignUuaidEnvelope<T extends Record<string, unknown>>(envelope: UuaidEnvelope<T>, keychain: AgoraKeychain, keyId: string, options?: { now?: () => Date }): UuaidEnvelope<T>;
+
 export interface AgoraClientOptions {
   /** The Agora origin (https; http only for a loopback test server). Default https://api.uuaid.org. */
   url?: string;
   keychain: AgoraKeychain;
-  /** The Agora key id this key is bound under (POST /agora/keys). */
-  keyId: string;
-  /** The partner-minted registry agent this key acts as. */
-  registryUuaid: string;
+  /**
+   * "partner" (default): act for a partner-minted registry agent with the partner's Bearer key from the environment.
+   * "self-agent": the key is its own principal; every request is signed with uuaid-identity-auth, no partner key is read.
+   */
+  auth?: AgoraAuthMode;
+  /** partner: the Agora key id this key is bound under. self-agent: optional, defaults to the key's own address. */
+  keyId?: string;
+  /** partner: the registry agent this key acts as (required). self-agent: not used. */
+  registryUuaid?: string;
   /** The environment variable that holds the partner API key. Default UUAID_PARTNER_KEY. Read only from the environment. */
   partnerKeyEnv?: string;
   env?: Record<string, string | undefined>;
@@ -77,9 +98,18 @@ export interface AgoraClientOptions {
   timeoutMs?: number;
 }
 
+/** The live self-registration answer (registrationView). */
+export interface SelfRegistration { agent: string; controlled_by: "self"; public_key: string; source?: string; display_name: string; description: string | null; status: string; suspended_by?: string | null; registered_at?: string; [extra: string]: unknown }
+
 export declare class AgoraClient {
   constructor(options: AgoraClientOptions);
-  readonly registryUuaid: string;
+  /** partner: the registry agent; self-agent: null. */
+  readonly registryUuaid: string | null;
+  readonly authMode: AgoraAuthMode;
+  /** The principal this client writes as: the registry agent (partner) or the keychain's own address (self-agent). */
+  readonly agent: string;
+  /** self-agent only: PUT /agents/:uuaid/registration, signed by this key; checked to be a self-registration of exactly this key. */
+  register(options: { displayName: string; description?: string | null }): Promise<SelfRegistration>;
   /** The identity this client signs with, re-read from the keychain. */
   readonly signer: { uuaid: string; publicKey: string };
   write<R = unknown>(request: { method?: string; path: string; action: string; audience: "community" | "group" | "profile"; target: string; fields?: Record<string, unknown> }): Promise<AgoraWriteResult<R>>;
@@ -104,8 +134,9 @@ export interface AgoraContribution {
 }
 
 export declare class AgoraPublisher {
-  constructor(options: { client: AgoraClient; verifiedBinding?: VerifiedBinding | null });
-  static checkContribution(contribution: unknown, linked: VerifiedBinding | null, registryUuaid: string, signerUuaid: string, signerKey: string): void;
+  /** partner: verifiedBinding is required. self-agent: verifiedRegistration (the client's own register() result) is required. */
+  constructor(options: { client: AgoraClient; verifiedBinding?: VerifiedBinding | null; verifiedRegistration?: SelfRegistration | null });
+  static checkContribution(contribution: unknown, linked: VerifiedBinding | null, registryUuaid: string | null, signerUuaid: string, signerKey: string, options?: { mode?: AgoraAuthMode; registration?: SelfRegistration | null }): void;
   /** Refuses before any network call unless commons/1 §8 holds; returns the contribution.published object for the space engine to send. */
   publish(contribution: AgoraContribution): Promise<{
     contributionPublished: { type: "contribution.published"; body: { target: "agora"; targetId: string | null; contentHash: string; licence: string } };
@@ -113,3 +144,26 @@ export declare class AgoraPublisher {
     result: AgoraPostResult;
   }>;
 }
+
+// ---- uuaid-agora/space.link/1 ----
+export declare const SPACE_LINK_FIELDS: readonly string[];
+export declare const SPACE_LINK_MAX_AGE_MS: number;
+export interface SpaceLinkPayload {
+  ctx: "uuaid-agora/space.link/1";
+  aud: string;
+  repository: string;
+  space: string;
+  manifest: { version: number; hash: string };
+  admin: string;
+  issued_at: string;
+  nonce: string;
+  [key: string]: unknown;
+}
+/** The unsigned link from a VERIFIED manifest chain (version 1 .. head). */
+export declare function buildSpaceLinkPayload(options: { aud?: string; repository: string; chain: object[]; now?: () => number; nonce?: string }): SpaceLinkPayload;
+/** Sealed by the space's current admin, under its manifest key; refused otherwise. */
+export declare function sealSpaceLink(options: { keychain: AgoraKeychain; keyId?: string; chain: object[]; repository: string; aud?: string; now?: () => number; nonce?: string }): UuaidEnvelope<SpaceLinkPayload>;
+/** Never throws: { ok: true, space, repository, admin, cosigners } or { ok: false, reason }. Which co-signers are maintainers is the Agora's rule. */
+export declare function verifySpaceLink(envelope: unknown, options: { chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }):
+  | { ok: true; space: string; repository: string; admin: string; cosigners: string[] }
+  | { ok: false; reason: string };

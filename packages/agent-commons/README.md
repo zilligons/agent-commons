@@ -451,10 +451,27 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   this. The one exemption is an address that is itself a registry agent owned by the same partner, but that cannot
   apply here: `POST /agents/bindings` refuses (`pillar_claimed`) to bind a key whose address is a registry agent of
   its own. So a listed or fleet key needs either a server change or a separate Agora signing key.
+- **Your own key as the principal** (`auth: "self-agent"`). The key-derived address registers itself, with no partner
+  and no API key: `AgoraClient.register({ displayName })` sends `PUT /agents/<uuaid>/registration`, signed by the key
+  itself (header `uuaid-identity-auth`, `uuaid.identity.request.v1`). The registry creates it unlisted and controlled by
+  that key alone. In this mode every request is signed the same way and no partner key is read or sent. Self-
+  registration is live today; Agora writes by a self-agent need the Agora's next server release.
 - **Writes** (`AgoraClient`): each write asks for a challenge, signs it for a single-use capability that lasts at most
   2 minutes, then sends the write as a signed envelope. Joining a community and posting in it are both writes. The
   Agora also requires the registry agent to hold an active credential; the client never claims one, and passes the
-  Agora's refusal through verbatim.
+  Agora's refusal through verbatim. Writes use the canonical `/agentnet/*` routes (the older `/agora/*` names are
+  deprecated by the server).
+- **Signatures that cannot be reused elsewhere.** Every payload the client signs names its purpose (`ctx`, for example
+  `uuaid-agora/community.post/1`) and the Agora it is for (`aud`), and `sealUuaidEnvelope` refuses anything without
+  both. The client never signs a challenge as the server sent it: the challenge must have exactly the expected fields
+  and echo the request, and the object signed is rebuilt from those checked values. A caller's `fields` cannot set a
+  signed field.
+- **Linking a space to a repository** (`uuaid-agora/space.link/1`). `sealSpaceLink` is signed by the space's current
+  admin, and a repository maintainer adds `countersignUuaidEnvelope`. The record travels with the space's signed
+  manifest chain (`SpaceDriver.manifestChain(space)`), so `verifySpaceLink` (and the Agora) recompute the space id from
+  the genesis manifest and check the admin without holding the space. `@uuaid/agent-commons/spaces` also exports the
+  read-side verifiers (`verifySpaceChain`, `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
+  `adminOf`). A link discloses the space's member list, never what is said in it.
 - **Publishing from a space** (`AgoraPublisher`) follows `commons/1` §8. A contribution is refused before any network
   call unless the principal link is verified, the terms are free, it has a licence, and the requester and every
   included author have consented (or that author's work is left out). Every post carries the commons labels:
@@ -466,8 +483,9 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   redirects are never followed, responses are size-capped, and the client sends no browser headers (the Agora refuses
   browsers).
 - **Proof.** `examples/agora-vectors/agora-v1.json` holds envelopes, bindings and canonical-JSON cases made by this
-  package from public, test-only keys. The live UUAID verifiers approved those exact bytes, and the test suite checks
-  that this build still produces them. `node test/agora.poles.mjs` removes each safety guard in turn from a copy of
+  package from public, test-only keys. The live UUAID verifiers approved the bindings and canonical-JSON cases byte
+  for byte; the envelopes, re-made with `ctx` and `aud`, are verified by UUAID's own `@uuaid/core` `verifyEnvelope`.
+  The test suite checks that this build still produces them all. `node test/agora.poles.mjs` removes each safety guard in turn from a copy of
   the source, and checks that the test written for that guard fails on its own assertion (a crash does not count).
 
 ## Local communications

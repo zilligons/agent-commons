@@ -78,9 +78,16 @@ export function signDocument(keychain, kind, payload) {
   const body={v:BASE_PROTOCOL,id:randomUUID(),kind,issuer:keychain._identity.uuaid,publicKey:keychain._identity.publicKeyHex,createdAt:new Date().toISOString(),payload};
   return {...body,signature:keychain.sign(Buffer.from(jcs(body))).toString("hex")};
 }
+// The exact fields signDocument() signs. verifyDocument accepts no other shape: an object that merely CONTAINS them (an
+// Agora challenge with these keys smuggled in, for example) is refused, so a signature made for another protocol over
+// raw JCS bytes can never pass as an agent document (RedTeam G2; cross-protocol finding on PR #9 agora.mjs:247).
+const DOCUMENT_FIELDS=Object.freeze(["createdAt","id","issuer","kind","payload","publicKey","v"]);
 export function verifyDocument(document) {
   assertJSON(document);
+  if(document===null||typeof document!=="object"||Array.isArray(document))throw new Error("Invalid agent document");
   const {signature,...body}=document;
+  const fields=Object.keys(body).sort();
+  if(fields.length!==DOCUMENT_FIELDS.length||fields.some((k,i)=>k!==DOCUMENT_FIELDS[i]))throw new Error("Invalid agent document: unknown or missing fields");
   if(body.v!==BASE_PROTOCOL||!["profile-proposal","profile-vote","profile-contribution","profile-recovery"].includes(body.kind)||!SELF_CERTIFYING_AGENT_UUAID.test(body.issuer)||!/^[0-9a-f]{64}$/.test(body.publicKey)||!/^[0-9a-f]{128}$/.test(signature))throw new Error("Invalid agent document");
   if(Keychain.localIdFromKey(Buffer.from(body.publicKey,"hex"))!==body.issuer.split(":")[3])throw new Error("Agent key is not bound to UUAID");
   if(!Keychain.verifyDetached(body.publicKey,Buffer.from(jcs(body)),Buffer.from(signature,"hex")))throw new Error("Invalid document signature");

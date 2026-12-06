@@ -12,8 +12,34 @@ import { open, decrypt, seal } from "../pillar.mjs";
 import { keyIsBlocked } from "../uuaid-namespace.mjs";
 import {
   RosterStore, isGroupIdV2, adminCreate, adminChange, adminManifestSends, buildGroupTag, recipientsOf,
-  GroupReceiver, keyBindsUuaid, manifestHash, adminOf, fanOutBudget,
+  GroupReceiver, keyBindsUuaid, manifestHash, adminOf, fanOutBudget, verifyChain, genesisHash, idFromGenesisHash,
 } from "./pillar-group.mjs";
+
+/**
+ * Read-side pillar-group/2 verifiers, public for any consumer that must check a space it does not hold (for example an
+ * Agora verifying a uuaid-agora/space.link/1 record). They are the vendored engine's own functions, re-exported: no
+ * store, no receiver and no builder is exposed (one group store per home).
+ */
+export { verifyChain, genesisHash, idFromGenesisHash, manifestHash, adminOf };
+export const SPACE_CHAIN_MAX_VERSIONS = 4096;
+
+/**
+ * Verify a full signed manifest chain (version 1 .. head) and say what it proves: the space id recomputed from the
+ * genesis manifest, the head (version and manifest hash) and the head's one active admin. Never throws on bad input.
+ */
+export function verifySpaceChain(chain, { maxVersions = SPACE_CHAIN_MAX_VERSIONS } = {}) {
+  if (!Array.isArray(chain) || chain.length === 0) return { ok: false, reason: "bad-shape" };
+  if (chain.length > maxVersions) return { ok: false, reason: "chain-too-long" };
+  let r;
+  try { r = verifyChain(chain); } catch { return { ok: false, reason: "bad-shape" }; }
+  if (!r.ok) return { ok: false, reason: r.reason ?? "invalid-chain", at: r.at };
+  const genesis = chain[0], top = chain[chain.length - 1];
+  const space = idFromGenesisHash(genesisHash(genesis));
+  if (genesis.id !== space || top.id !== space) return { ok: false, reason: "space-id-mismatch" };
+  const admin = adminOf(top);
+  if (!admin) return { ok: false, reason: "no-admin" };
+  return { ok: true, space, head: { version: top.version, hash: manifestHash(top) }, admin: { uuaid: admin.uuaid, key: admin.key } };
+}
 
 export class SpaceDriverError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -73,6 +99,18 @@ export class SpaceDriver {
     if (!key) fail("MEMBER_KEY", `${m[1]} is not admitted here; give its key as uuaid:<key> or admit it first`);
     if (!keyBindsUuaid(m[1], key)) fail("MEMBER_KEY", `${m[1]}: the key does not derive this uuaid`);
     return { uuaid: m[1], key };
+  }
+
+  /**
+   * The signed manifest chain of a space this home holds (version 1 .. head), re-verified before it is returned, plus
+   * what it proves (verifySpaceChain). A copy: changing it changes nothing here. This is what a space admin presents
+   * with a uuaid-agora/space.link/1 record, so a verifier can recompute the space id and check the admin itself.
+   */
+  manifestChain(space) {
+    const rec = this.load(space);
+    const v = verifySpaceChain(rec.chain);
+    if (!v.ok) fail("CHAIN_INVALID", `the stored chain of ${space} does not verify (${v.reason})`);
+    return { space: v.space, chain: structuredClone(rec.chain), head: v.head, admin: v.admin };
   }
 
   load(space) {

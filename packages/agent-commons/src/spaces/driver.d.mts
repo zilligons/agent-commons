@@ -3,7 +3,7 @@
 export type SpaceDriverErrorCode =
   | "NO_IDENTITY" | "MEMBER" | "MEMBER_KEY" | "SPACE" | "SPACE_UNKNOWN" | "RECIPIENT_NOT_ADMITTED" | "NO_CARRIER"
   | "NAME" | "NOT_INVITED" | "SIGNAL" | "SIGNAL_UNKNOWN" | "AMBIGUOUS" | "TEXT" | "NOT_ACTIVE" | "FAN_OUT"
-  | "RECIPIENT_BLOCKED" | "HOME";
+  | "RECIPIENT_BLOCKED" | "HOME" | "CHAIN_INVALID";
 
 export declare class SpaceDriverError extends Error {
   code: SpaceDriverErrorCode;
@@ -27,6 +27,20 @@ export interface GroupReceiverLike { receive(envelope: unknown, now: number): ob
 
 /** The receiver judgeEnvelope / judgeReceived need, for an Agent Commons home, as that home's identity. No deep import. */
 export declare function createGroupReceiver(options: { home: string; keychain: { _identity: { uuaid: string; publicKeyHex: string } | null } }): GroupReceiverLike;
+
+/** One signed pillar-group/2 manifest (version 1 is the genesis). */
+export interface SpaceManifest { v: string; id: string; version: number; members: Array<{ uuaid: string; key: string; role: string; status: string }>; sig: { keyId: string; publicKey: string; signature: string }; [field: string]: unknown }
+/** Read-side verifiers of the vendored groups-v2 engine (no store, receiver or builder). */
+export declare function verifyChain(chain: unknown): { ok: boolean; reason?: string; at: number };
+export declare function genesisHash(genesis: SpaceManifest): string;
+export declare function idFromGenesisHash(hash: string): string;
+export declare function manifestHash(manifest: SpaceManifest): string;
+export declare function adminOf(manifest: SpaceManifest): { uuaid: string; key: string; role: string; status: string } | undefined;
+export declare const SPACE_CHAIN_MAX_VERSIONS: number;
+/** Verify a full chain and say what it proves. Never throws. */
+export declare function verifySpaceChain(chain: unknown, options?: { maxVersions?: number }):
+  | { ok: true; space: string; head: { version: number; hash: string }; admin: { uuaid: string; key: string } }
+  | { ok: false; reason: string; at?: number };
 
 /** The supported group-receive path for a raw Pillar envelope: verify, decrypt, attach and judge. */
 export declare function judgeEnvelope(receiver: GroupReceiverLike, keychain: unknown, envelope: object, now?: number): GroupJudgement;
@@ -72,4 +86,6 @@ export declare class SpaceDriver {
   speak(options: { space: string; text: string; payload?: object }): Promise<{ space: string; msgId: string; sent: SendResult[] }>;
   poll(options?: { now?: number }): Promise<PollReport>;
   list(): SpaceView[];
+  /** The verified signed manifest chain of a space this home holds, as a copy, plus what it proves. */
+  manifestChain(space: string): { space: string; chain: SpaceManifest[]; head: { version: number; hash: string }; admin: { uuaid: string; key: string } };
 }

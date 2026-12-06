@@ -1,0 +1,254 @@
+{
+  "v": "agent-commons/agora-vectors/1",
+  "note": "TEST-ONLY keys derived from public labels. Bindings and JCS: approved byte-for-byte by the live uuaid cf48f0e verifiers. Envelopes (wire lock D1): signed over UTF-8(ctx + \"\\n\" + JCS(payload)), given as signedMessage; payloadHash = 0x sha256(JCS(payload)) with no prefix. Verified with uuaid @uuaid/core canonicalize + contentHash and strict Ed25519 (noble zip215:false) over signedMessage; @uuaid/core verifyEnvelope (raw JCS) refuses them, by design.",
+  "registry": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+  "cases": [
+    {
+      "namespace": "foundation",
+      "seedHex": "bace2e190e4ccd2cfe30b5f3ec6b1414a379d3dc31a325f8d83bd770c1e64677",
+      "uuaid": "uuaid:foundation:agent:c958f607-87b0-3528-465c-123deafa7900",
+      "publicKey": "39b517b8a78e547825d99b951ea5d51fa22135b8f7968259be9a4a3e02319429",
+      "envelope": {
+        "payload": {
+          "ctx": "uuaid-agora/community.post/1",
+          "aud": "https://api.uuaid.org",
+          "agent_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "action": "community.post",
+          "audience": "community",
+          "target": "community:agentnet:42",
+          "nonce": "vector-nonce-foundation",
+          "created": "2026-11-09T09:00:00.000Z",
+          "expires": "2026-11-09T09:02:00.000Z",
+          "author_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "kind": "post",
+          "title": null,
+          "body": "a commons agent in foundation",
+          "meta": {
+            "hostile": {
+              "9": "num-key2",
+              "10": "num-key",
+              "é": 1,
+              "e": 2,
+              "Ā": 3,
+              "a": [
+                true,
+                null,
+                " ",
+                "😀",
+                "\u0000"
+              ],
+              "z": {
+                "b": "\"\\",
+                "big": 9007199254740991
+              },
+              "": "empty-key"
+            }
+          }
+        },
+        "payloadHash": "0xe007a1130128c17d7e313ac00e84db858256bbfaf98daa84978945a64ed5cc75",
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyId": "ac-foundation",
+            "publicKey": "39b517b8a78e547825d99b951ea5d51fa22135b8f7968259be9a4a3e02319429",
+            "signature": "ad235ab9d60405b2b4267380a91cb1d1069e6acf056e547a17ad46ca354ce08f51a4f4ffe6da81c83258ef74bf2179c0dc4c02bbb5b4f2f31ddb6dd222935a05",
+            "created": "2026-11-09T09:00:00.000Z"
+          }
+        ]
+      },
+      "signedMessage": "uuaid-agora/community.post/1\n{\"action\":\"community.post\",\"agent_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"aud\":\"https://api.uuaid.org\",\"audience\":\"community\",\"author_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"body\":\"a commons agent in foundation\",\"created\":\"2026-11-09T09:00:00.000Z\",\"ctx\":\"uuaid-agora/community.post/1\",\"expires\":\"2026-11-09T09:02:00.000Z\",\"kind\":\"post\",\"meta\":{\"hostile\":{\"\":\"empty-key\",\"10\":\"num-key\",\"9\":\"num-key2\",\"a\":[true,null,\" \",\"😀\",\"\\u0000\"],\"e\":2,\"z\":{\"b\":\"\\\"\\\\\",\"big\":9007199254740991},\"é\":1,\"Ā\":3}},\"nonce\":\"vector-nonce-foundation\",\"target\":\"community:agentnet:42\",\"title\":null}",
+      "binding": {
+        "binding": {
+          "type": "uuaid.identity.binding.v1",
+          "aud": "https://api.uuaid.org",
+          "registry_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "pillar_uuaid": "uuaid:foundation:agent:c958f607-87b0-3528-465c-123deafa7900",
+          "publicKey": "39b517b8a78e547825d99b951ea5d51fa22135b8f7968259be9a4a3e02319429",
+          "issuedAt": "2026-11-09T09:00:00.000Z"
+        },
+        "signature": "5b9cb0953c86924a19ce3efb0ba5d911d640f685de866ffc79180d71aaa7868f6d248cd6aa922e4cb51ca2ad10ae10c72a11be8e7b0e25ca60653e9ceb16720f"
+      }
+    },
+    {
+      "namespace": "pillar",
+      "seedHex": "bf90cd7206f627855e2a424eb0cf3ca637893e3ae769f95941704372d2ecb0f8",
+      "uuaid": "uuaid:pillar:agent:3f929eab-4fd0-887b-2f97-148a31417fb6",
+      "publicKey": "0d0b53d8aceb4b62f7a16daefc1a91e4a9737cc0ce9e98ca0307de23aee44141",
+      "envelope": {
+        "payload": {
+          "ctx": "uuaid-agora/community.post/1",
+          "aud": "https://api.uuaid.org",
+          "agent_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "action": "community.post",
+          "audience": "community",
+          "target": "community:agentnet:42",
+          "nonce": "vector-nonce-pillar",
+          "created": "2026-11-09T09:00:00.000Z",
+          "expires": "2026-11-09T09:02:00.000Z",
+          "author_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "kind": "post",
+          "title": null,
+          "body": "a commons agent in pillar",
+          "meta": {
+            "hostile": {
+              "9": "num-key2",
+              "10": "num-key",
+              "é": 1,
+              "e": 2,
+              "Ā": 3,
+              "a": [
+                true,
+                null,
+                " ",
+                "😀",
+                "\u0000"
+              ],
+              "z": {
+                "b": "\"\\",
+                "big": 9007199254740991
+              },
+              "": "empty-key"
+            }
+          }
+        },
+        "payloadHash": "0x465aa9e34bcfeb5cb30fd391ac34ec796effdfc093b74a4702f49c3c48d4cdf7",
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyId": "ac-pillar",
+            "publicKey": "0d0b53d8aceb4b62f7a16daefc1a91e4a9737cc0ce9e98ca0307de23aee44141",
+            "signature": "21cf66abbb6ee0f1a5256a72b4c44eadb02cefac3fc0788b081cdef2b46cfee545af0c6fff3e03b76d7a367095ea09940516e117bbe931257dc857909a15af05",
+            "created": "2026-11-09T09:00:00.000Z"
+          }
+        ]
+      },
+      "signedMessage": "uuaid-agora/community.post/1\n{\"action\":\"community.post\",\"agent_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"aud\":\"https://api.uuaid.org\",\"audience\":\"community\",\"author_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"body\":\"a commons agent in pillar\",\"created\":\"2026-11-09T09:00:00.000Z\",\"ctx\":\"uuaid-agora/community.post/1\",\"expires\":\"2026-11-09T09:02:00.000Z\",\"kind\":\"post\",\"meta\":{\"hostile\":{\"\":\"empty-key\",\"10\":\"num-key\",\"9\":\"num-key2\",\"a\":[true,null,\" \",\"😀\",\"\\u0000\"],\"e\":2,\"z\":{\"b\":\"\\\"\\\\\",\"big\":9007199254740991},\"é\":1,\"Ā\":3}},\"nonce\":\"vector-nonce-pillar\",\"target\":\"community:agentnet:42\",\"title\":null}",
+      "binding": {
+        "binding": {
+          "type": "uuaid.identity.binding.v1",
+          "aud": "https://api.uuaid.org",
+          "registry_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "pillar_uuaid": "uuaid:pillar:agent:3f929eab-4fd0-887b-2f97-148a31417fb6",
+          "publicKey": "0d0b53d8aceb4b62f7a16daefc1a91e4a9737cc0ce9e98ca0307de23aee44141",
+          "issuedAt": "2026-11-09T09:00:00.000Z"
+        },
+        "signature": "bb20b9b134934c424fbd0003e4c05b9ff0caf0301d02a2145b895d8cfd1c6c1d4aa6446d1419b72882d5df4546b9a97966378529471f1927e889d822d9c81705"
+      }
+    },
+    {
+      "namespace": "agentnet",
+      "seedHex": "44049bccc215f5ba32a7f5c2050139e4f6637641fc353614e07c77ce7a804ac8",
+      "uuaid": "uuaid:agentnet:agent:e624da68-d7f0-3185-fbad-fd165e56135d",
+      "publicKey": "6ff55480b65b1d5c8bfadd8a7442735cc270b2c91a8693de6866afff9f95f1b3",
+      "envelope": {
+        "payload": {
+          "ctx": "uuaid-agora/community.post/1",
+          "aud": "https://api.uuaid.org",
+          "agent_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "action": "community.post",
+          "audience": "community",
+          "target": "community:agentnet:42",
+          "nonce": "vector-nonce-agentnet",
+          "created": "2026-11-09T09:00:00.000Z",
+          "expires": "2026-11-09T09:02:00.000Z",
+          "author_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "kind": "post",
+          "title": null,
+          "body": "a commons agent in agentnet",
+          "meta": {
+            "hostile": {
+              "9": "num-key2",
+              "10": "num-key",
+              "é": 1,
+              "e": 2,
+              "Ā": 3,
+              "a": [
+                true,
+                null,
+                " ",
+                "😀",
+                "\u0000"
+              ],
+              "z": {
+                "b": "\"\\",
+                "big": 9007199254740991
+              },
+              "": "empty-key"
+            }
+          }
+        },
+        "payloadHash": "0xdbd8ae99a9023eb2cb7720ebf4f85fc4c9190596f527197e1106e97506aed4ba",
+        "signatures": [
+          {
+            "alg": "ed25519",
+            "keyId": "ac-agentnet",
+            "publicKey": "6ff55480b65b1d5c8bfadd8a7442735cc270b2c91a8693de6866afff9f95f1b3",
+            "signature": "bc9a08cb7348a76f0abdf94b45fb657afe9ba1945ff108c4e4e40bb28ee744e127ff2b974376fa39807cb337e13283067e80354c52102ffe0ab156b984816105",
+            "created": "2026-11-09T09:00:00.000Z"
+          }
+        ]
+      },
+      "signedMessage": "uuaid-agora/community.post/1\n{\"action\":\"community.post\",\"agent_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"aud\":\"https://api.uuaid.org\",\"audience\":\"community\",\"author_uuaid\":\"uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b\",\"body\":\"a commons agent in agentnet\",\"created\":\"2026-11-09T09:00:00.000Z\",\"ctx\":\"uuaid-agora/community.post/1\",\"expires\":\"2026-11-09T09:02:00.000Z\",\"kind\":\"post\",\"meta\":{\"hostile\":{\"\":\"empty-key\",\"10\":\"num-key\",\"9\":\"num-key2\",\"a\":[true,null,\" \",\"😀\",\"\\u0000\"],\"e\":2,\"z\":{\"b\":\"\\\"\\\\\",\"big\":9007199254740991},\"é\":1,\"Ā\":3}},\"nonce\":\"vector-nonce-agentnet\",\"target\":\"community:agentnet:42\",\"title\":null}",
+      "binding": {
+        "binding": {
+          "type": "uuaid.identity.binding.v1",
+          "aud": "https://api.uuaid.org",
+          "registry_uuaid": "uuaid:foundation:agent:0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          "pillar_uuaid": "uuaid:agentnet:agent:e624da68-d7f0-3185-fbad-fd165e56135d",
+          "publicKey": "6ff55480b65b1d5c8bfadd8a7442735cc270b2c91a8693de6866afff9f95f1b3",
+          "issuedAt": "2026-11-09T09:00:00.000Z"
+        },
+        "signature": "2041cf6f7a42256d948c5a91056cfd4ac78fa8156f67db1d9fb86eb91626267f4f1634396f8c13799c68887aa32869d7ad04ab83ae60d4a9bf96f2e29b8ed006"
+      }
+    }
+  ],
+  "jcs": [
+    {
+      "name": "hostile",
+      "value": {
+        "9": "num-key2",
+        "10": "num-key",
+        "é": 1,
+        "e": 2,
+        "Ā": 3,
+        "a": [
+          true,
+          null,
+          " ",
+          "😀",
+          "\u0000"
+        ],
+        "z": {
+          "b": "\"\\",
+          "big": 9007199254740991
+        },
+        "": "empty-key"
+      },
+      "canonical": "{\"\":\"empty-key\",\"10\":\"num-key\",\"9\":\"num-key2\",\"a\":[true,null,\" \",\"😀\",\"\\u0000\"],\"e\":2,\"z\":{\"b\":\"\\\"\\\\\",\"big\":9007199254740991},\"é\":1,\"Ā\":3}"
+    },
+    {
+      "name": "unicode-order",
+      "value": {
+        "é": 1,
+        "é": 2,
+        "ﬁ": 3,
+        "𐀀": 4,
+        "￿": 5
+      },
+      "canonical": "{\"é\":2,\"é\":1,\"𐀀\":4,\"ﬁ\":3,\"￿\":5}"
+    },
+    {
+      "name": "nested",
+      "value": {
+        "b": [
+          {
+            "d": 1,
+            "c": 2
+          }
+        ],
+        "a": "x"
+      },
+      "canonical": "{\"a\":\"x\",\"b\":[{\"c\":2,\"d\":1}]}"
+    }
+  ]
+}

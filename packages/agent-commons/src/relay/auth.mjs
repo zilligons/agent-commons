@@ -36,65 +36,16 @@ import { RelayError, assertIntegerOnly } from "./records.mjs";
 import { tx } from "./schema.mjs";
 
 // --- verbatim port: identity-request.ts (cf48f0e) ----------------------------------------
-
-export const IDENTITY_AUTH_HEADER = "uuaid-identity-auth";
-export const IDENTITY_REQUEST_TYPE = "uuaid.identity.request.v1";
-/** The methods an identity key may sign. */
-export const IDENTITY_REQUEST_METHODS = Object.freeze(["GET", "PUT", "POST", "DELETE", "PATCH"]);
-
-/** The object the identity key signs. Never transmitted: the verifier rebuilds it. */
-export function identityRequestDescriptor(i) {
-  return {
-    type: IDENTITY_REQUEST_TYPE,
-    aud: i.audience,
-    agent: i.agent,
-    method: i.method.toUpperCase(),
-    path: i.path,
-    query: i.query ?? "",
-    body_sha256: i.bodySha256,
-    created: i.created,
-    nonce: i.nonce,
-  };
-}
-
-/** sha256 hex of JCS(body); null when there is no body. */
-export function identityRequestBodyHash(body) {
-  if (body === undefined || body === null) return null;
-  return createHash("sha256").update(Buffer.from(jcs(body), "utf8")).digest("hex");
-}
-
-/** The exact bytes the identity key signs. */
-export function identityRequestSigningBytes(d) {
-  return Buffer.from(`${IDENTITY_REQUEST_TYPE}\n${jcs(d)}`, "utf8");
-}
-
-export function formatIdentityAuthHeader(h) {
-  return `v=${h.v}; created=${h.created}; nonce=${h.nonce}; ed25519=${h.ed25519}`;
-}
-
-const CREATED_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
-
-/** Parse the header strictly: every field once, nothing else. Null on any defect. */
-export function parseIdentityAuthHeader(value) {
-  if (typeof value !== "string" || value.length > 512) return null;
-  const fields = new Map();
-  for (const part of value.split(";")) {
-    const t = part.trim();
-    const eq = t.indexOf("=");
-    if (eq <= 0) return null;
-    const k = t.slice(0, eq);
-    if (fields.has(k)) return null;
-    fields.set(k, t.slice(eq + 1));
-  }
-  const keys = ["v", "created", "nonce", "ed25519"];
-  if (fields.size !== keys.length || !keys.every((k) => fields.has(k))) return null;
-  const created = fields.get("created");
-  if (fields.get("v") !== "1") return null;
-  if (!CREATED_RE.test(created) || Number.isNaN(Date.parse(created))) return null;
-  if (!/^[0-9a-f]{32,64}$/.test(fields.get("nonce"))) return null;
-  if (!/^[0-9a-f]{128}$/.test(fields.get("ed25519"))) return null;
-  return { v: "1", created, nonce: fields.get("nonce"), ed25519: fields.get("ed25519") };
-}
+// The signing half now lives in ../identity-request.mjs (moved unchanged, so a client can sign without loading this
+// module's node:sqlite store); every name is re-exported here as before.
+import {
+  IDENTITY_AUTH_HEADER, IDENTITY_REQUEST_TYPE, IDENTITY_REQUEST_METHODS, identityRequestDescriptor, identityRequestBodyHash,
+  identityRequestSigningBytes, formatIdentityAuthHeader, parseIdentityAuthHeader, CREATED_RE,
+} from "../identity-request.mjs";
+export {
+  IDENTITY_AUTH_HEADER, IDENTITY_REQUEST_TYPE, IDENTITY_REQUEST_METHODS, identityRequestDescriptor, identityRequestBodyHash,
+  identityRequestSigningBytes, formatIdentityAuthHeader, parseIdentityAuthHeader,
+};
 
 // --- verbatim port: identity.ts (cf48f0e) -------------------------------------------------
 

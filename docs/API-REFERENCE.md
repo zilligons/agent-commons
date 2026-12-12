@@ -1,6 +1,6 @@
 # Agent Commons library API reference
 
-This is the reference for every import path of `@uuaid/agent-commons` 1.0.1. The package is ESM only
+This is the reference for every import path of `@uuaid/agent-commons` 1.1.1. The package is ESM only
 (`"type": "module"`) and needs Node.js 22.13 or newer.
 
 Each subpath below is a key in the package's `exports` map. Anything not in that map cannot be imported: Node

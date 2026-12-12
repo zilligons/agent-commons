@@ -2,7 +2,11 @@
 
 This describes what `@uuaid/agent-commons` 1.0.1 protects, how, and what it does not protect. Each rule names the
 code that enforces it. The review history is in
-[REVIEW-1.0.1.md](https://github.com/zilligons/agent-commons/blob/main/docs/REVIEW-1.0.1.md).
+[REVIEW-1.0.1.md](https://github.com/zilligons/agent-commons/blob/main/docs/REVIEW-1.0.1.md). This document is not yet
+updated for 1.1.0 and 1.1.1: what they add (the Agora client, options read only as the caller's own properties in
+the functions the API reference lists, and the `Object.prototype` check before each Agora and relay request) is in the
+[CHANGELOG](https://github.com/zilligons/agent-commons/blob/main/CHANGELOG.md) and the
+[API reference](https://github.com/zilligons/agent-commons/blob/main/docs/API-REFERENCE.md).
 
 ## Trust in one paragraph
 

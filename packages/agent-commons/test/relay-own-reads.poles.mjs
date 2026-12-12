@@ -58,6 +58,8 @@ const mutations = [
     (t) => replace(t, GUARD_LINE, ""), RELAY],
   ["relay-refusal-permanent", "RT-D2-transport:", "RT-D2-transport-refusal-is-temporary",
     (t) => replace(t, 'new RelayClientError("polluted-prototype", { temporary: true })', 'new RelayClientError("polluted-prototype")'), RELAY],
+  ["relay-refusal-no-backoff", "RT-D2-transport:", "RT-D2-transport-refusal-backoff (first refusal: 2000 ms)",
+    (t) => replace(t, "now + Math.min(CLIENT_LIMITS.maxBackoffMs, 1000 * 2 ** attempts)", "now"), RELAY],
   ["relay-own-agent-removed", "RT-D2-transport:", "RT-D2-transport-own-agent (http)",
     (t) => replace(t, "agent: ownAgent(https), createConnection: undefined, timeout:", "agent: false, createConnection: undefined, timeout:"), RELAY],
   ["relay-createConnection-inherited", "RT-D2-transport:", "RT-D2-transport-own-createConnection (http)",

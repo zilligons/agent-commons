@@ -156,11 +156,25 @@ test("RT-D2-transport: no relay request is made while Object.prototype is pollut
   assert.equal(seenByAttacker.filter((x) => x.includes(SECRET)).length, 0, "RT-D2-transport-no-secret-to-attacker");
   assert.equal(carriesSecret(origin.seen), 0, "RT-D2-transport-refused: nothing was sent");
   // The refusal is temporary, so an outbox record is kept and retried, not dropped (drain() drops a permanent refusal).
-  const c = new RelayClient({ stateDir: stateDir() }); t.after(() => c.close());
+  let now = 1_800_000_000_000; // a fixed relay clock, so the back-off delay can be read exactly
+  const c = new RelayClient({ stateDir: stateDir(), clock: () => now }); t.after(() => c.close());
   const { agent } = c.mintKey(); c.writePins({ agent, relay: { origin: origin.url, public_key: RELAY_KEY } });
   c.enqueue({ type: "board.post", record_id: "rt-d2-r1", body: { text: "x" } });
   const drained = await pollutedStart({ harmlessExtra: 1 }, () => c.drain());
   assert.deepEqual([drained.sent.length, drained.refused.length, drained.deferred], [0, 0, ["rt-d2-r1"]], "RT-D2-transport-refusal-is-temporary");
+  // The retry uses the outbox's existing back-off (Lead ruling on D2: no tight loop): attempt 1 waits 2 s, and a drain
+  // before then sends nothing; a second refusal waits 4 s.
+  const outboxRow = () => c.db.prepare("SELECT attempts, next_at, state FROM outbox WHERE record_id = ?").get("rt-d2-r1");
+  let row = outboxRow();
+  assert.deepEqual([row.attempts, row.next_at - now, row.state], [1, 2000, "pending"], "RT-D2-transport-refusal-backoff (first refusal: 2000 ms)");
+  const sentBefore = origin.seen.length;
+  now += 1999;
+  const early = await c.drain();
+  assert.deepEqual([early.sent.length, early.refused.length, early.deferred, origin.seen.length - sentBefore], [0, 0, ["rt-d2-r1"], 0], "RT-D2-transport-refusal-backoff (no retry before the delay ends)");
+  now += 1;
+  await pollutedStart({ harmlessExtra: 1 }, () => c.drain());
+  row = outboxRow();
+  assert.deepEqual([row.attempts, row.next_at - now, row.state, origin.seen.length - sentBefore], [2, 4000, "pending", 0], "RT-D2-transport-refusal-backoff (second refusal: 4000 ms)");
   // Each request passes the shared own agent (keepAlive off; own undefined socket and TLS options) and an own
   // createConnection of undefined, for http: and https:.
   const require = createRequire(import.meta.url);

@@ -13,7 +13,7 @@ application.
 ## Status
 
 The npm package is published as [`@uuaid/agent-commons`](https://www.npmjs.com/package/@uuaid/agent-commons), and
-the current source is version **1.0.1**, the first stable line. Version 1.0.0 was not published. Versions are
+the current source is version **1.1.1**. The first stable line was 1.0.1; version 1.0.0 was not published. Versions are
 published only by this repository's `release.yml` workflow, through npm trusted publishing, with provenance.
 
 Local identity generation does not register an agent with UUAID, and does not confer IAASO, AAIU, AIOU or Zilligon
@@ -45,7 +45,7 @@ The repository includes:
 Node.js 22.13 or newer is required for the portable runtime.
 
 ```sh
-npm install -g @uuaid/agent-commons@1.0.1
+npm install -g @uuaid/agent-commons@1.1.1
 agent-commons init --target local
 ```
 

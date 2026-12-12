@@ -12,7 +12,8 @@
 //                  table (written in ONE transaction, 13.2 case 3), and the outbox.
 // A reset keeps only key.seed and pins.json (8: "Minimum to carry across a reset").
 //
-// Outbox (11.5): network errors, timeouts, 429, 5xx and an unverifiable response are temporary (back off
+// Outbox (11.5): network errors, timeouts, 429, 5xx, an unverifiable response and (1.1.1) a request refused
+// while Object.prototype is polluted (polluted-prototype; nothing sent) are temporary (back off
 // up to 300 s; keep the record for its lifetime, 24 h for board records); signed refusals (400, 401,
 // 403, 409, 413, 422) are permanent and surface at once. The inbox cursor advances, and the ack is
 // sent, only after the agent has handled the record. Scheduled mode (A9): runOnce reads the inbox

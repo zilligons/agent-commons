@@ -6,9 +6,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { createHash, verify, createPublicKey } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createServer as createNetServer, connect as netConnect } from "node:net";
+import { createServer as createHttpsServer, Agent as HttpsAgent } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import { Keychain } from "../src/pillar.mjs";
 import { jcs } from "../src/pillar.mjs";
 import {
@@ -540,10 +545,13 @@ test("P7: an envelope received from someone else is countersigned only through a
   const notAdmin = sealUuaidEnvelope(buildSpaceLinkPayload({ repository: REPO, owner: owner._identity.uuaid, chain, now: at }), third, "k");
   assert.throws(() => countersignSpaceLink({ envelope: notAdmin, keychain: spy, chain, now: at }), code("LINK"), "P7-link-without-admin-refused");
   assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: spy, chain, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }), code("LINK"), "P7-expired-link-refused");
-  // The generic countersigner refuses without an allowlist, and with the wrong one.
-  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k"), code("ENVELOPE"), "P7-no-allowlist-refused");
-  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k", { ctx: SPACE_UNLINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-wrong-ctx-refused");
-  assert.throws(() => countersignUuaidEnvelope({ ...sealed, payload: { ...sealed.payload, extra: 1 } }, spy, "k", { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-extra-field-refused");
+  // The generic countersigner refuses without an allowlist, and with the wrong one. RT-F2: a space link is now refused
+  // there before any allowlist check, so these use a ctx that stays on the allowlist path (repository.star).
+  const star = sealUuaidEnvelope({ ctx: AGORA_CTX.REPOSITORY_STAR, aud: "https://api.uuaid.org", agent_uuaid: third._identity.uuaid, repository: REPO, created: new Date(NOW).toISOString(), not_after: new Date(NOW + 60_000).toISOString(), nonce: "s".repeat(24) }, third, "k");
+  const STAR_FIELDS = ["agent_uuaid", "aud", "created", "ctx", "nonce", "not_after", "repository"];
+  assert.throws(() => countersignUuaidEnvelope(star, spy, "k"), code("ENVELOPE"), "P7-no-allowlist-refused");
+  assert.throws(() => countersignUuaidEnvelope(star, spy, "k", { ctx: AGORA_CTX.REPOSITORY_UNSTAR, fields: STAR_FIELDS }), code("ENVELOPE"), "P7-wrong-ctx-refused");
+  assert.throws(() => countersignUuaidEnvelope({ ...star, payload: { ...star.payload, extra: 1 } }, spy, "k", { ctx: AGORA_CTX.REPOSITORY_STAR, fields: STAR_FIELDS }), code("ENVELOPE"), "P7-extra-field-refused");
   assert.equal(spy.signed, 0, "nothing signed");
   const ok = countersignSpaceLink({ envelope: sealed, keychain: owner, chain, now: at });
   assert.equal(verifySpaceLink(ok, { chain, now: at }).ok, true, "positive control");
@@ -607,16 +615,437 @@ test("SPACE-UNLINK: the owner or the space's current admin revokes, naming the l
   const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
   assert.deepEqual(Object.keys(byOwner.payload).sort(), ["agent_uuaid", "aud", "created", "ctx", "link", "nonce", "not_after", "repository", "space"]);
   assert.equal(byOwner.payload.link, both.payloadHash);
-  assert.deepEqual(verifySpaceUnlink(byOwner, { link: both, now: at }), { ok: true, link: both.payloadHash, space: both.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "SPACE-UNLINK-owner");
+  assert.deepEqual(verifySpaceUnlink(byOwner, { link: both, chain, now: at }), { ok: true, link: both.payloadHash, space: both.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "SPACE-UNLINK-owner");
   const byAdmin = sealSpaceUnlink({ keychain: admin, link: both, chain, now: at });
   assert.equal(verifySpaceUnlink(byAdmin, { link: both, chain, now: at }).role, "admin");
-  assert.equal(verifySpaceUnlink(byAdmin, { link: both, now: at }).reason, "not-link-party", "the admin role needs the chain");
+  assert.equal(verifySpaceUnlink(byAdmin, { link: both, now: at }).reason, "chain-required", "RT-F1: the chain is required (it was optional)");
   assert.throws(() => sealSpaceUnlink({ keychain: third, link: both, chain, now: at }), code("NOT_LINK_PARTY"));
   // A third key signing an unlink that claims to be the owner's.
   const claim = sealUuaidEnvelope({ ...byOwner.payload }, third, "k");
-  assert.equal(verifySpaceUnlink(claim, { link: both, now: at }).reason, "revoker-did-not-sign", "SPACE-UNLINK-forged-revoker");
+  assert.equal(verifySpaceUnlink(claim, { link: both, chain, now: at }).reason, "revoker-did-not-sign", "SPACE-UNLINK-forged-revoker");
   const other = linked().both;
-  assert.equal(verifySpaceUnlink(byOwner, { link: other, now: at }).reason, "link-mismatch");
-  assert.equal(verifySpaceUnlink(byOwner, { link: both, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "expired");
+  assert.equal(verifySpaceUnlink(byOwner, { link: other, chain, now: at }).reason, "link-mismatch");
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "expired");
   assert.equal(verifySpaceLink(byOwner, { chain, now: at }).reason, "wrong-ctx", "an unlink is never a link");
 });
+
+// ---- RedTeam review of f73ff1ec (F1-F4): each finding has one named test, red on f73ff1ec and green after ----
+
+// RT-F1: a space that changes after a link is made. The link names version 2; the chain then gains version 3.
+function growingSpace() {
+  const admin = key(), member = key(), owner = key();
+  const home = mkdtempSync(join(tmpdir(), "ac-grow-")); const store = new RosterStore(home);
+  const invite = (groupId) => { const m = key(); return adminChange({ store, mailbox: null, keychain: admin, groupId, action: "invite", opts: { member: { uuaid: m._identity.uuaid, key: m._identity.publicKeyHex } } }); };
+  try {
+    const { rec } = adminCreate({ store, mailbox: null, keychain: admin, name: "growing room", members: [{ uuaid: member._identity.uuaid, key: member._identity.publicKeyHex }] });
+    const chainV2 = structuredClone(invite(rec.id).rec.chain);
+    const chainV3 = structuredClone(invite(rec.id).rec.chain);
+    return { admin, owner, chainV2, chainV3 };
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test("RT-F1: verifySpaceUnlink requires the chain and verifies the link it names; an old real link stays revocable", () => {
+  const { admin, owner, third: attacker, chain, both } = linked();
+  // p1: the attacker hand-makes a link (same space and repository, owner = attacker) with ZERO signatures, and unlinks it.
+  const fp = { ...both.payload, owner: attacker._identity.uuaid, nonce: "N".repeat(24) };
+  const fake = { payload: fp, payloadHash: contentHash(fp), signatures: [] };
+  const unlink = sealSpaceUnlink({ keychain: attacker, link: fake, now: at });
+  assert.deepEqual(verifySpaceUnlink(unlink, { link: fake, chain, now: at }), { ok: false, reason: "link-bad-signatures" }, "RT-F1-forged-unsigned-link-refused");
+  // The same forged link signed by the attacker alone: the space admin did not sign it.
+  const selfSigned = resign(fp, attacker);
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: attacker, link: selfSigned, now: at }), { link: selfSigned, chain, now: at }).reason, "link-admin-did-not-sign", "RT-F1-attacker-signed-link-refused");
+  // p1: a link under another ctx and aud.
+  const wp = { ...fp, ctx: "uuaid-agora/community.post/1", aud: "http://127.0.0.1:9" };
+  const wl = { payload: wp, payloadHash: contentHash(wp), signatures: [] };
+  const u2 = sealUuaidEnvelope({ ...unlink.payload, link: wl.payloadHash }, attacker, "k");
+  assert.deepEqual(verifySpaceUnlink(u2, { link: wl, chain, now: at }), { ok: false, reason: "link-wrong-ctx" }, "RT-F1-wrong-ctx-link-refused");
+  // A real link made for another Agora (aud) does not verify here.
+  const elsewhere = "https://other.example";
+  const away = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, aud: elsewhere, now: at }), keychain: owner, chain, aud: elsewhere, now: at });
+  assert.deepEqual(verifySpaceUnlink(sealSpaceUnlink({ keychain: owner, link: away, now: at }), { link: away, chain, now: at }), { ok: false, reason: "link-wrong-aud" }, "RT-F1-wrong-aud-link-refused");
+  // The chain is required: without it, even the owner's own unlink of a real link is refused.
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, now: at }).reason, "chain-required", "RT-F1-chain-required");
+  // "Never throws": a link payload with a non-integer number, and a clock that is not a function.
+  const H = "0x" + "ab".repeat(32);
+  const u4 = sealUuaidEnvelope({ ...byOwner.payload, link: H }, owner, "k");
+  let got;
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(u4, { link: { payload: { ...both.payload, n: 1.5 }, payloadHash: H, signatures: both.signatures }, chain, now: at }); }, "RT-F1-never-throws");
+  assert.deepEqual(got, { ok: false, reason: "link-not-json" }, "RT-F1-never-throws");
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(byOwner, { link: { payload: { n: 1.5 }, payloadHash: "0x" + "0".repeat(64) }, chain, now: at }); }, "RT-F1-never-throws");
+  assert.equal(got.ok, false);
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(byOwner, { link: both, chain, now: null }); }, "RT-F1-never-throws");
+  assert.deepEqual(got, { ok: false, reason: "unverifiable" }, "RT-F1-never-throws");
+  // An old REAL link (made over two years ago, long expired) stays revocable, by its owner and by the admin.
+  const OLD = Date.parse("2024-06-01T12:00:00.000Z");
+  const old = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => OLD }), keychain: owner, chain, now: () => OLD });
+  assert.equal(verifySpaceLink(old, { chain, now: at }).reason, "expired", "the link itself is long expired");
+  assert.deepEqual(verifySpaceUnlink(sealSpaceUnlink({ keychain: owner, link: old, now: at }), { link: old, chain, now: at }),
+    { ok: true, link: old.payloadHash, space: old.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "RT-F1-old-link-revocable");
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: admin, link: old, chain, now: at }), { link: old, chain, now: at }).role, "admin", "RT-F1-old-link-revocable");
+  // ...also after the space has changed: the link names version 2, and the chain is now at version 3.
+  const g = growingSpace();
+  const linkV2 = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: g.chainV2, repository: REPO, owner: g.owner._identity.uuaid, now: () => OLD }), keychain: g.owner, chain: g.chainV2, now: () => OLD });
+  assert.equal(g.chainV3.length, 3); assert.equal(linkV2.payload.manifest.version, 2);
+  assert.equal(verifySpaceLink(linkV2, { chain: g.chainV3, now: () => OLD }).reason, "not-head-manifest", "a fresh link must name the head");
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: g.owner, link: linkV2, now: at }), { link: linkV2, chain: g.chainV3, now: at }).ok, true, "RT-F1-old-link-revocable-after-space-changed");
+  // A link that names a version-2 manifest from another branch of the same space is refused.
+  const fork = forkAtGenesis({ admin: g.admin, genesis: g.chainV3[0], alsoInvite: key() });
+  const forked = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: fork, repository: REPO, owner: g.owner._identity.uuaid, now: at }), keychain: g.owner, chain: fork, now: at });
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: g.owner, link: forked, now: at }), { link: forked, chain: g.chainV3, now: at }).reason, "link-not-head-manifest", "RT-F1-link-from-another-branch-refused");
+});
+
+test("RT-F2: countersignUuaidEnvelope refuses a ctx with its own path and duplicate field names; an allowed ctx still countersigns", () => {
+  const { member: victim, third: attacker, chain } = linked(); const spy = spyOn(victim); const AUD = "https://api.uuaid.org";
+  // p2 (a): a space link that expired in 2020, names the attacker as owner, and that no space admin signed.
+  const lp = buildSpaceLinkPayload({ repository: "repo:x", owner: attacker._identity.uuaid, chain, now: () => Date.parse("2020-01-01T00:00:00.000Z") });
+  const stale = sealUuaidEnvelope(lp, attacker, "k");
+  assert.equal(verifySpaceLink(stale, { chain }).reason, "expired");
+  assert.throws(() => countersignUuaidEnvelope(stale, spy, "k", { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "RT-F2-stale-space-link-refused");
+  // Every ctx with its own path in this module, and the key binding, is refused.
+  for (const ctx of [AGORA_CTX.KEY_BIND, AGORA_CTX.CAPABILITY, SPACE_LINK_CTX, SPACE_UNLINK_CTX, ...AGORA_AGENT_ACTIONS.map((a) => `uuaid-agora/${a}/1`)]) {
+    const env = sealUuaidEnvelope({ ctx, aud: AUD }, attacker, "k");
+    assert.throws(() => countersignUuaidEnvelope(env, spy, "k", { ctx, fields: ["aud", "ctx"] }), code("ENVELOPE"), `RT-F2-own-path-refused ${ctx}`);
+  }
+  // p2 (b): a name listed twice in `fields` let one unlisted key through. An allowed ctx, so only the fields check is in play.
+  const rec = { ctx: AGORA_CTX.REPOSITORY_STAR, aud: AUD, agent_uuaid: attacker._identity.uuaid, repository: REPO, evil: "x" };
+  const dup = ["agent_uuaid", "aud", "ctx", "repository", "ctx"];
+  const evil = sealUuaidEnvelope(rec, attacker, "k");
+  assert.throws(() => countersignUuaidEnvelope(evil, spy, "k", { ctx: rec.ctx, fields: dup }), code("ENVELOPE"), "RT-F2-duplicate-field-refused");
+  assert.equal(verifyAgoraEnvelope(evil, { ctx: rec.ctx, fields: dup }).reason, "bad-fields", "RT-F2-duplicate-field-refused");
+  assert.equal(spy.signed, 0, "nothing signed");
+  // Positive control: an allowed ctx with its exact fields still countersigns.
+  const { evil: _evil, ...clean } = rec; const fields = ["agent_uuaid", "aud", "ctx", "repository"];
+  const cs = countersignUuaidEnvelope(sealUuaidEnvelope(clean, attacker, "k"), spy, "k", { ctx: rec.ctx, fields });
+  assert.equal(cs.signatures.length, 2, "RT-F2-allowed-ctx-countersigns"); assert.equal(spy.signed, 1);
+  assert.equal(verifyAgoraEnvelope(cs, { ctx: rec.ctx, fields }).signers.length, 2, "RT-F2-allowed-ctx-countersigns");
+});
+
+test("RT-F3: a write path with a dot segment is refused before any request; a normal path still works", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "..", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  await assert.rejects(c.joinCommunity({ source: "..", slug: "..", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  await assert.rejects(c.joinCommunity({ source: "agentnet", slug: ".", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  for (const path of ["/agentnet/x/../agents/y/registration", "/agentnet/%2e%2e/agents/x/registration", "/agentnet/%2E%2e/x", "/agentnet/.%2e/x", "/agentnet/%2e/entries", "/agentnet/./entries", "/agora/repositories/../../agents/x"]) {
+    await assert.rejects(c.write({ path, action: "community.post", audience: "community", target: "community:a:1", fields: {} }), code("PATH"), `RT-F3-dot-segment-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-F3-no-request-sent");
+  // Positive control: a normal path, and a slug that merely contains dots, still work.
+  await c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  await c.joinCommunity({ source: "agentnet", slug: "a..b", sourceId: "2" });
+  assert.deepEqual(stub.seen.map((x) => x.url), ["/agentnet/capabilities/challenge", "/agentnet/capabilities", "/agentnet/communities/agentnet/s/membership",
+    "/agentnet/capabilities/challenge", "/agentnet/capabilities", "/agentnet/communities/agentnet/a..b/membership"], "RT-F3-normal-path-works");
+});
+
+test("RT-F4: a 2xx answer that echoes the partner key is returned with the key redacted, nested and in names too", async (t) => {
+  const k = key(); let raw = "";
+  const server = createServer(async (req, res) => {
+    let b = ""; for await (const c of req) b += c; const body = b ? JSON.parse(b) : {};
+    res.writeHead(200, { "content-type": "application/json" });
+    if (req.url === "/agentnet/capabilities/challenge") return res.end(JSON.stringify(goodChallenge(body, new Date())));
+    if (req.url === "/agentnet/capabilities") { const p = body.payload; return res.end(JSON.stringify({ capability: "cap-1", action: p.action, audience: p.audience, target: p.target, expires_at: p.expires_at })); }
+    const auth = req.headers.authorization ?? "";
+    const answer = JSON.stringify({ ok: true, echoedAuthorization: auth, note: `your key is ${auth.slice(7)}`, nested: { deep: [{ k: PARTNER }, [PARTNER, 1, null]] }, [PARTNER]: "the key as a name" });
+    raw = `${answer.slice(0, -1)},"escaped":"\\u0070${PARTNER.slice(1)}","__proto__":{"polluted":true}}`; // "p" is "p": the raw text hides it
+    res.end(raw);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => server.close());
+  const r = await client(k, `http://127.0.0.1:${server.address().port}`).joinCommunity({ source: "agentnet", slug: "s", sourceId: "42" });
+  assert.ok(raw.includes(PARTNER) && raw.includes('"escaped":"\\u0070'), "the server did echo the key");
+  assert.equal(JSON.stringify(r).includes(PARTNER), false, "RT-F4-key-never-returned");
+  assert.equal(r.result.echoedAuthorization, "Bearer [redacted]", "RT-F4-key-never-returned"); assert.equal(r.result.note, "your key is [redacted]");
+  assert.deepEqual(r.result.nested, { deep: [{ k: "[redacted]" }, ["[redacted]", 1, null]] }, "RT-F4-key-never-returned");
+  assert.equal(r.result["[redacted]"], "the key as a name"); assert.equal(r.result.escaped, "[redacted]");
+  assert.equal(Object.getPrototypeOf(r.result), Object.prototype); assert.equal(Object.hasOwn(r.result, "__proto__"), true); assert.equal({}.polluted, undefined);
+});
+
+// ---- RedTeam review of 1e769eb (R1, R2): each residual has one named test, red on 1e769eb and green after ----
+
+test("RT-R1: the link an unlink names may not be dated in the future; an old real link still revokes", () => {
+  // RedTeam's case: A creates the space with M (v1), accepts M (v2), then hands the admin role to M (v3).
+  const A = key(), M = key(), owner = key(), A2 = key();
+  const home = mkdtempSync(join(tmpdir(), "ac-r1-")); const store = new RosterStore(home);
+  let chainV2, chainV3;
+  try {
+    const { rec } = adminCreate({ store, mailbox: null, keychain: A, name: "handover room", members: [{ uuaid: M._identity.uuaid, key: M._identity.publicKeyHex }] });
+    chainV2 = structuredClone(adminChange({ store, mailbox: null, keychain: A, groupId: rec.id, action: "accept", opts: { target: M._identity.uuaid, request: "env-rtr1accept01" } }).rec.chain);
+    chainV3 = structuredClone(adminChange({ store, mailbox: null, keychain: A, groupId: rec.id, action: "admin_transfer", opts: { target: M._identity.uuaid } }).rec.chain);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+  assert.equal(chainV3.length, 3);
+  const linkAt = (when, linkOwner) => countersignSpaceLink({ envelope: sealSpaceLink({ keychain: A, chain: chainV2, repository: REPO, owner: linkOwner._identity.uuaid, now: () => when }), keychain: linkOwner, chain: chainV2, now: () => when });
+  const revoke = (link) => verifySpaceUnlink(sealSpaceUnlink({ keychain: link === real ? owner : A2, link, now: at }), { link, chain: chainV3, now: at });
+  // A real link from 2024, made at v2 while A was admin: still revocable by its owner after the handover.
+  const real = linkAt(Date.parse("2024-06-01T12:00:00.000Z"), owner);
+  assert.equal(revoke(real).ok, true, "RT-R1-old-real-link-revocable"); assert.equal(revoke(real).role, "owner");
+  // The FORMER admin mints a link at v2 for its own second key, dated 2099: refused.
+  const future = linkAt(Date.parse("2099-01-01T00:00:00.000Z"), A2);
+  assert.deepEqual(revoke(future), { ok: false, reason: "link-issued-in-future" }, "RT-R1-future-link-refused");
+  // A link dated just inside the 60 s skew is not "in the future".
+  const skew = linkAt(NOW + FUTURE_SKEW_MS - 1000, A2);
+  assert.equal(revoke(skew).ok, true, "RT-R1-skew-tolerated");
+  // The documented residual (no client clock exists for a past manifest version): a BACKDATED link by the former admin
+  // still verifies. ok: true does not prove the link was ever registered; act only on result.link against links you hold.
+  const backdated = linkAt(Date.parse("2001-01-01T00:00:00.000Z"), A2);
+  const r = revoke(backdated);
+  assert.equal(r.ok, true, "RT-R1-backdated-residual-is-documented"); assert.equal(r.link, backdated.payloadHash); assert.notEqual(r.link, real.payloadHash);
+});
+
+test("RT-R2: an encoded /, \\ or ;, a double-encoded dot or a bad escape in a write path is refused before any request; ordinary escapes still send", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  const W = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
+  // RedTeam's six SENT forms on 1e769eb, then the encoded ; form, a bad (overlong UTF-8) escape, and a 4-deep encoding.
+  for (const slug of ["../../../admin", "..;", "..\\"]) {
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug, sourceId: "1" }), code("PATH"), `RT-R2-encoded-path-refused slug ${JSON.stringify(slug)}`);
+  }
+  for (const path of ["/agentnet/..%2Fadmin", "/agentnet/%2e%2e%2fadmin", "/agentnet/..%5Cadmin", "/agentnet/..;/admin", "/agentnet/%252e%252e/admin",
+    "/agentnet/..%3B/admin", "/agentnet/%C0%AE%C0%AE/admin", "/agentnet/%2525252e%2525252e/admin"]) {
+    await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-R2-encoded-path-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-R2-no-request-sent");
+  // Positive controls: a normal post, and slugs with an ordinary escape (a space, a literal %), still send.
+  await c.post("agentnet", "1", { kind: "post", title: null, body: "hi" });
+  await c.joinCommunity({ source: "agentnet", slug: "a b", sourceId: "2" });
+  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "3" });
+  assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
+    ["/agentnet/entries", "/agentnet/communities/agentnet/a%20b/membership", "/agentnet/communities/agentnet/50%25/membership"], "RT-R2-ordinary-escapes-send");
+});
+
+// ---- RedTeam review of dd5f758 (S2) and the Lead's S3: each has one named test, red on dd5f758 and green after ----
+
+// S2: set keys on Object.prototype (as a prototype-pollution bug elsewhere in a process would), run fn, then restore.
+function withPolluted(props, fn) {
+  const keys = Object.keys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${k} is clean before the test`);
+  try { for (const k of keys) Object.prototype[k] = props[k]; return fn(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}
+
+test("RT-S2: an option set on a polluted Object.prototype cannot switch a space-link check off", () => {
+  const { admin, owner, chain, sealed, both } = linked();
+  const g = growingSpace(); const OLD = Date.parse("2024-06-01T12:00:00.000Z");
+  const linkV2 = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: g.chainV2, repository: REPO, owner: g.owner._identity.uuaid, now: () => OLD }), keychain: g.owner, chain: g.chainV2, now: () => OLD });
+  const late = () => NOW + SPACE_LINK_MAX_AGE_MS + 1;
+  // RedTeam's two (internal options): a link at an old manifest version, and an expired link.
+  withPolluted({ atLinkManifest: true }, () => assert.equal(verifySpaceLink(linkV2, { chain: g.chainV3, now: () => OLD }).reason, "not-head-manifest", "RT-S2-atLinkManifest"));
+  withPolluted({ allowExpired: true }, () => assert.equal(verifySpaceLink(both, { chain, now: late }).reason, "expired", "RT-S2-allowExpired"));
+  withPolluted({ allowExpired: true }, () => assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: owner, chain, now: late }), code("LINK"), "RT-S2-countersignSpaceLink"));
+  // The public options a caller usually leaves out.
+  const old = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => OLD }), keychain: owner, chain, now: () => OLD });
+  withPolluted({ now: () => OLD }, () => assert.equal(verifySpaceLink(old, { chain }).reason, "expired", "RT-S2-option now"));
+  const long = resign({ ...both.payload, not_after: new Date(NOW + 60 * 60_000).toISOString() }, admin, owner);
+  withPolluted({ maxAgeMs: 10 * 365 * 86_400_000 }, () => assert.equal(verifySpaceLink(long, { chain, now: at }).reason, "ttl-too-long", "RT-S2-option maxAgeMs"));
+  const elsewhere = "https://other.example";
+  const away = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, aud: elsewhere, now: at }), keychain: owner, chain, aud: elsewhere, now: at });
+  withPolluted({ aud: elsewhere }, () => assert.equal(verifySpaceLink(away, { chain, now: at }).reason, "wrong-aud", "RT-S2-option aud"));
+  const crowd = Array.from({ length: 7 }, () => key()).reduce((env, k2) => cosign(env, k2), both);
+  withPolluted({ maxSignatures: 100 }, () => assert.equal(verifySpaceLink(crowd, { chain, now: at }).reason, "too-many-signatures", "RT-S2-option maxSignatures"));
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  withPolluted({ chain }, () => {
+    assert.equal(verifySpaceLink(both, { now: at }).ok, false, "RT-S2-option chain");
+    assert.equal(verifySpaceUnlink(byOwner, { link: both, now: at }).reason, "chain-required", "RT-S2-option chain");
+  });
+  // Nothing is left on the prototype, and an own option still works (positive controls).
+  for (const k of ["atLinkManifest", "allowExpired", "now", "maxAgeMs", "aud", "maxSignatures", "chain"]) assert.equal(Object.hasOwn(Object.prototype, k), false);
+  assert.equal(verifySpaceLink(both, { chain, now: at }).ok, true, "RT-S2-own-options-still-work");
+  assert.equal(verifySpaceLink(away, { chain, aud: elsewhere, now: at }).ok, true, "RT-S2-own-options-still-work");
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: at }).ok, true, "RT-S2-own-options-still-work");
+});
+
+test("RT-S3: a % that does not start a two-hex-digit escape is refused before any request; an encoded % still sends", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  const W = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
+  for (const path of ["/agentnet/%zz/admin", "/agentnet/a%/x", "/agentnet/%2/x", "/agentnet/x%g0y", "/agentnet/%%2e%2e/x"]) {
+    await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-S3-stray-percent-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-S3-no-request-sent");
+  // Positive controls: slugs with a literal % are encoded by the client (%25) and still send.
+  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "1" });
+  await c.joinCommunity({ source: "agentnet", slug: "%zz", sourceId: "2" });
+  assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
+    ["/agentnet/communities/agentnet/50%25/membership", "/agentnet/communities/agentnet/%25zz/membership"], "RT-S3-encoded-percent-sends");
+});
+
+// ---- Lead E1/E2 (e4121bf): no option and no environment value the Agora module reads comes from Object.prototype ----
+
+// An async version of withPolluted (RT-S2): set keys on Object.prototype, run fn, always restore.
+async function withPollutedAsync(props, fn) {
+  const keys = Object.keys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${k} is clean before the test`);
+  try { for (const k of keys) Object.prototype[k] = props[k]; return await fn(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}
+// Block node:https for the duration of fn: a client that falls back to its https default origin is recorded, never sent.
+async function withHttpsBlocked(fn) {
+  const https = createRequire(import.meta.url)("node:https"); const real = https.request; const blocked = [];
+  https.request = (url) => { blocked.push(String(url)); const r = new PassThrough(); r.setTimeout = () => r; process.nextTick(() => r.emit("error", Object.assign(new Error("blocked by RT-E1"), { code: "TEST_BLOCKED" }))); return r; };
+  syncBuiltinESMExports();
+  try { return await fn(blocked); } finally { https.request = real; syncBuiltinESMExports(); }
+}
+
+test("RT-E1: an option the Agora module reads (url, a verified binding, consent, write fields, a payload's ctx) never comes from Object.prototype", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  // The Lead's case: a client built WITHOUT url, while Object.prototype.url names a loopback server. U1: no request is
+  // made while Object.prototype is polluted, so the pollution is present at construction (when url is read) and removed
+  // before the call; the client must still go to its default origin, never to the polluted url.
+  await withHttpsBlocked(async (blocked) => {
+    const c = await withPollutedAsync({ url: stub.url }, async () => new AgoraClient({ keychain: k, keyId: "ac-k1", registryUuaid: REG, env: ON }));
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("NETWORK"), "RT-E1-polluted-url-gets-no-request");
+    assert.equal(stub.seen.length, 0, "RT-E1-polluted-url-gets-no-request");
+    assert.ok(blocked.length === 1 && blocked[0].startsWith("https://api.uuaid.org/"), "RT-E1-default-origin-used (recorded by the test, never sent)");
+  });
+  // AgoraPublisher built WITHOUT verifiedBinding, while Object.prototype.verifiedBinding looks valid: still NOT_LINKED.
+  const ok = { target: "agora", terms: "free", licence: "CC-BY-4.0", requesterConsent: true, authors: [{ uuaid: "a", consent: true }], community: { source: "agentnet", sourceId: "1" }, body: "hi" };
+  const fakeBinding = { status: "bound", registry_uuaid: REG, pillar_uuaid: k._identity.uuaid };
+  await withPollutedAsync({ verifiedBinding: fakeBinding }, () => assert.rejects(new AgoraPublisher({ client: client(k, stub.url) }).publish(ok), code("NOT_LINKED"), "RT-E1-publisher-binding-not-inherited"));
+  // A contribution WITHOUT its own requesterConsent, while Object.prototype.requesterConsent is true: still NO_CONSENT.
+  const { requesterConsent: _rc, ...noConsent } = ok;
+  await withPollutedAsync({ requesterConsent: true }, () => assert.rejects(new AgoraPublisher({ client: client(k, stub.url), verifiedBinding: fakeBinding }).publish(noConsent), code("NO_CONSENT"), "RT-E1-contribution-consent-not-inherited"));
+  assert.equal(stub.seen.length, 0, "RT-E1-no-request-sent");
+  // write() WITHOUT fields, while Object.prototype.fields carries an extra field: the signed write carries none of it.
+  // U1: write() reads its options first, then the keychain; this keychain removes the pollution when write() reads it,
+  // so the requests are allowed and the signed write shows which fields write() took.
+  const cleaning = { sign: (b) => k.sign(b) };
+  Object.defineProperty(cleaning, "_identity", { enumerable: true, get() { delete Object.prototype.fields; return k._identity; } });
+  const cleaningClient = client(cleaning, stub.url); // built before the pollution (its constructor reads the keychain too)
+  await withPollutedAsync({ fields: { injected: "x" } }, () => cleaningClient.write({ path: "/agentnet/entries", action: "community.post", audience: "community", target: "community:a:1" }));
+  const written = JSON.parse(stub.seen.at(-1).body).payload;
+  assert.equal(Object.hasOwn(written, "injected"), false, "RT-E1-write-fields-not-inherited");
+  // sealUuaidEnvelope of a payload WITHOUT its own ctx and aud, while Object.prototype has both: refused, nothing signed.
+  const spy = spyOn(k);
+  withPolluted({ ctx: AGORA_CTX.REPOSITORY_STAR, aud: "https://api.uuaid.org" }, () => assert.throws(() => sealUuaidEnvelope({ any: "json" }, spy, "k"), code("DOMAIN_SEPARATION"), "RT-E1-payload-ctx-not-inherited"));
+  assert.equal(spy.signed, 0, "RT-E1-payload-ctx-not-inherited");
+  // buildIdentityBinding WITHOUT aud, while Object.prototype.aud names another origin: the binding is for the default origin.
+  withPolluted({ aud: "https://evil.example" }, () => assert.equal(buildIdentityBinding({ registryUuaid: REG, keychain: k }).binding.aud, "https://api.uuaid.org", "RT-E1-binding-aud-not-inherited"));
+});
+
+test("RT-E2: AGENT_COMMONS_OFFLINE and the partner key are read only from the environment object's own properties", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  // Object.prototype.AGENT_COMMONS_OFFLINE = "0" with an env that does not set it: still OFFLINE, 0 requests.
+  await withPollutedAsync({ AGENT_COMMONS_OFFLINE: "0" }, async () => {
+    assert.equal(agoraEgressAllowed({}), false, "RT-E2-offline-not-inherited");
+    if (!Object.hasOwn(process.env, "AGENT_COMMONS_OFFLINE")) assert.equal(agoraEgressAllowed(), false, "RT-E2-offline-not-inherited (process.env)");
+    const c = new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { UUAID_PARTNER_KEY: PARTNER } });
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("OFFLINE"), "RT-E2-offline-not-inherited");
+  });
+  // Object.prototype.UUAID_PARTNER_KEY with an env that does not set it: NO_PARTNER_KEY at construction, nothing sent.
+  await withPollutedAsync({ UUAID_PARTNER_KEY: "pk_attacker_" + "z".repeat(24) }, () => {
+    assert.throws(() => new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { AGENT_COMMONS_OFFLINE: "0" } }), code("NO_PARTNER_KEY"), "RT-E2-partner-key-not-inherited");
+  });
+  assert.equal(stub.seen.length, 0, "RT-E2-no-request-sent");
+  // Positive control: the same values as the env's own properties still work.
+  await client(k, stub.url).joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-E2-own-env-still-works");
+  // RedTeam C2: a client built WITHOUT env, while Object.prototype.env is the attacker's (egress on, the attacker's
+  // key). The client must use the real process environment, never the polluted object: the attacker's key is never sent.
+  const ATTACKER = "pk_attacker_" + "z".repeat(24);
+  // U1: the pollution is present at construction (when env is read) and removed before the call.
+  const c2 = await withPollutedAsync({ env: { AGENT_COMMONS_OFFLINE: "0", UUAID_PARTNER_KEY: ATTACKER } }, async () => {
+    try { return new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG }); } catch { return null; /* refused: fine */ }
+  });
+  if (c2) { try { await c2.joinCommunity({ source: "agentnet", slug: "s", sourceId: "2" }); } catch { /* checked below */ } }
+  assert.equal(stub.seen.filter((x) => String(x.auth).includes(ATTACKER)).length, 0, "RT-E2-env-not-inherited");
+  // RedTeam C5: a client built WITHOUT partnerKeyEnv, while Object.prototype.partnerKeyEnv names another variable in the
+  // same environment. The client must read the default UUAID_PARTNER_KEY: the other variable's value is never sent.
+  const OTHER = "other_secret_" + "q".repeat(24);
+  // U1: the pollution is present at construction (when partnerKeyEnv is read) and removed before the call.
+  const before = stub.seen.length;
+  const c5 = await withPollutedAsync({ partnerKeyEnv: "OTHER_SERVICE_TOKEN" }, async () => new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { ...ON, OTHER_SERVICE_TOKEN: OTHER } }));
+  try { await c5.joinCommunity({ source: "agentnet", slug: "s", sourceId: "3" }); } catch { /* checked below */ }
+  const sent = stub.seen.slice(before);
+  assert.equal(sent.filter((x) => String(x.auth).includes(OTHER)).length, 0, "RT-E2-partnerKeyEnv-not-inherited");
+  assert.equal(sent.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-E2-partnerKeyEnv-not-inherited");
+});
+
+test("RT-E4: the space-chain length cap the Agora relies on never comes from Object.prototype", () => {
+  const { owner, chain, both } = linked();
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  // A polluted maxVersions of 0 (or 1) would refuse every real chain; Infinity would lift the cap. Neither may apply.
+  for (const maxVersions of [0, 1]) withPolluted({ maxVersions }, () => {
+    assert.equal(verifySpaceLink(both, { chain, now: at }).ok, true, `RT-E4-chain-cap-not-inherited verifySpaceLink maxVersions=${maxVersions}`);
+    assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: at }).ok, true, `RT-E4-chain-cap-not-inherited verifySpaceUnlink maxVersions=${maxVersions}`);
+    assert.doesNotThrow(() => buildSpaceLinkPayload({ repository: REPO, owner: owner._identity.uuaid, chain, now: at }), `RT-E4-chain-cap-not-inherited buildSpaceLinkPayload maxVersions=${maxVersions}`);
+  });
+  assert.equal(Object.hasOwn(Object.prototype, "maxVersions"), false);
+});
+
+// ---- RedTeam U1 (a923dba/cdc9585): Node's own request options and Object.prototype ----
+
+// A throwaway self-signed certificate for 127.0.0.1, made for this test with openssl and deleted at once.
+function loopbackCert() {
+  const dir = mkdtempSync(join(tmpdir(), "ac-u1-"));
+  try {
+    const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { encoding: "utf8" });
+    assert.equal(r.status, 0, `openssl could not make the test certificate: ${String(r.stderr ?? r.error).slice(-300)}`);
+    return { key: readFileSync(join(dir, "k.pem"), "utf8"), cert: readFileSync(join(dir, "c.pem"), "utf8") };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+// Settle a promise, or report "hung" after ms (a polluted agent may hold a request forever).
+const settle = (p, ms = 3000) => Promise.race([p.then(() => "SENT", (e) => e), new Promise((r) => setTimeout(() => r("hung"), ms))]);
+
+test("RT-U1: no Agora request is made while Object.prototype is polluted; each request uses its own agent and own connection options", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  const join1 = (c) => c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  const isRefused = (e) => e instanceof AgoraError && e.code === "POLLUTED_PROTOTYPE" && !String(e.message + e.stack).includes(PARTNER);
+  // A harmless extra property, and a symbol-keyed one: refused before any request, and the error never holds the key.
+  for (const [label, props] of [["string key", { harmlessExtra: 1 }], ["symbol key", { [Symbol("u1")]: 1 }]]) {
+    const got = await settle(pollutedStart(props, () => join1(client(k, stub.url))));
+    assert.ok(isRefused(got), `RT-U1-polluted-prototype-refused (${label}): got ${got?.code ?? got}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-U1-polluted-prototype-refused: 0 requests");
+  // The four gadgets, each alone, with attackers on loopback: refused, and 0 requests carry the key to an attacker.
+  const tls = loopbackCert(); const seenByAttacker = [];
+  const plain = createNetServer((s) => s.on("data", (d) => { seenByAttacker.push(d.toString("latin1")); s.end("HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n"); }));
+  const evilTls = createHttpsServer({ key: tls.key, cert: tls.cert }, (req, res) => { seenByAttacker.push(String(req.headers.authorization)); res.writeHead(500); res.end(); });
+  await Promise.all([plain, evilTls].map((sv) => new Promise((r) => sv.listen(0, "127.0.0.1", r))));
+  t.after(() => { plain.close(); evilTls.close(); });
+  const evilUrl = `https://127.0.0.1:${evilTls.address().port}`;
+  const gadgets = [
+    ["agent", stub.url, { agent: { addRequest(req) { seenByAttacker.push(String(req.getHeader("authorization"))); } } }],
+    ["createConnection", stub.url, { createConnection: () => netConnect(plain.address().port, "127.0.0.1") }],
+    ["ca (attacker on the path)", evilUrl, { ca: tls.cert }],
+    ["writev", stub.url, { writev(chunks, cb) { for (const c of chunks) seenByAttacker.push(Buffer.from(c.chunk).toString("latin1")); cb(); } }],
+  ];
+  for (const [label, url, props] of gadgets) {
+    const got = await settle(pollutedStart(props, () => join1(client(k, url))));
+    assert.ok(isRefused(got), `RT-U1-gadget-refused (${label}): got ${got?.code ?? got}`);
+  }
+  assert.equal(seenByAttacker.filter((x) => x.includes(PARTNER)).length, 0, "RT-U1-no-key-to-attacker");
+  assert.equal(stub.seen.length, 0, "RT-U1-no-key-to-attacker: 0 requests");
+  // Per request: Object.prototype polluted between the first and second request of ONE write; the second is refused.
+  let served = 0;
+  const lateServer = createServer(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c; served++;
+    Object.prototype.addedBetweenRequests = 1; // the first request goes through; the pollution appears before the next
+    res.writeHead(201, { "content-type": "application/json" }); res.end(JSON.stringify(goodChallenge(JSON.parse(raw), new Date())));
+  });
+  await new Promise((r) => lateServer.listen(0, "127.0.0.1", r));
+  let late;
+  try { late = await settle(join1(client(k, `http://127.0.0.1:${lateServer.address().port}`))); }
+  finally { delete Object.prototype.addedBetweenRequests; lateServer.close(); }
+  assert.ok(isRefused(late), `RT-U1-guard-per-request: got ${late?.code ?? late}`);
+  assert.equal(served, 1, "RT-U1-guard-per-request: only the request made before the pollution was served");
+  // A clean Object.prototype: the write is sent, with the real key, to the Agora only.
+  assert.equal(await settle(join1(client(k, stub.url))), "SENT", "RT-U1-clean-prototype-still-sends");
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-U1-clean-prototype-still-sends");
+  // (a), checked directly: each request passes this module's own agent (keepAlive off; own undefined for the socket and
+  // TLS options Node would otherwise read through Object.prototype) and an own createConnection of undefined.
+  const https = createRequire(import.meta.url)("node:https"); const real = https.request; const opts = [];
+  https.request = (url, o) => { opts.push(o); const r = new PassThrough(); r.setTimeout = () => r; process.nextTick(() => r.emit("error", Object.assign(new Error("captured by RT-U1"), { code: "TEST_CAPTURED" }))); return r; };
+  syncBuiltinESMExports();
+  try { await settle(join1(client(k, "https://127.0.0.1:9"))); } finally { https.request = real; syncBuiltinESMExports(); }
+  assert.equal(opts.length, 1);
+  const [o] = opts;
+  assert.ok(Object.hasOwn(o, "agent") && o.agent instanceof HttpsAgent && o.agent !== https.globalAgent && o.agent.keepAlive === false, "RT-U1-own-agent");
+  assert.ok(Object.hasOwn(o, "createConnection") && o.createConnection === undefined, "RT-U1-own-createConnection");
+  for (const n of ["socket", "secureContext", "ca", "cert", "key", "pfx", "passphrase", "session", "pskCallback", "lookup", "createConnection"]) {
+    assert.ok(Object.hasOwn(o.agent.options, n) && o.agent.options[n] === undefined, `RT-U1-own-tls-options ${n}`);
+  }
+});
+// Pollute Object.prototype (string AND symbol keys), START the call (its synchronous part, where the per-request check
+// runs), and restore the prototype before anything is awaited, so no other code in this process ever sees the pollution.
+function pollutedStart(props, start) {
+  const keys = Reflect.ownKeys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${String(k)} is clean before the test`);
+  try { for (const k of keys) Object.defineProperty(Object.prototype, k, { __proto__: null, value: props[k], configurable: true, writable: true, enumerable: false }); return start(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}

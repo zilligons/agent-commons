@@ -105,7 +105,7 @@ const CONTEXTS = [
   {
     name: "agora:space.unlink", family: "agora", obj: sealSpaceUnlink({ keychain: k, link }).payload,
     sign: (o) => hex(Buffer.from(`${AGORA_CTX.SPACE_UNLINK}\n${jcs(o)}`, "utf8")),
-    verify: (o, sig) => quiet(() => verifySpaceUnlink(envelopeOf(o, sig), { link, aud: AUD }).ok),
+    verify: (o, sig) => quiet(() => verifySpaceUnlink(envelopeOf(o, sig), { link, chain, aud: AUD }).ok),
   },
   {
     name: "square:listing", family: "square-listing", obj: strip(signListing(k, { displayName: "x", issuedAt: Date.now() }), "signature"),

@@ -478,6 +478,8 @@ buildIdentityBinding({ aud?, registryUuaid, keychain, issuedAt?, now? }): { bind
 new AgoraClient({ url?, keychain, keyId, registryUuaid, partnerKeyEnv?, env?, now?, timeoutMs? })
   .joinCommunity({ source, slug, sourceId, role? }) / .post(source, sourceId, { kind, title?, body, parentUuaid?, rootUuaid?, meta? }) / .write(request)
 new AgoraPublisher({ client, verifiedBinding? }).publish(contribution)   // commons/1 §8 gate
+countersignUuaidEnvelope(envelope, keychain, keyId, { ctx, fields, aud?, now? }): UuaidEnvelope   // allowlist only
+verifySpaceLink(envelope, { chain, aud?, now?, maxAgeMs? }), verifySpaceUnlink(envelope, { link, chain, aud?, now?, maxAgeMs? })
 agoraEgressAllowed(env?), contentHash(value), assertPlainJson(value), isValidUtcTimestamp(value), redactSecret(text, secret), AgoraError
 IDENTITY_BINDING_TYPE, AGORA_AUDIENCE_DEFAULT, PARTNER_KEY_ENV_DEFAULT, BINDING_MAX_AGE_MS, CAPABILITY_TTL_MAX_MS,
 AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABELS, PARTNER_KEY_MIN_LENGTH
@@ -490,15 +492,47 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
 - `buildIdentityBinding` refuses an `issuedAt` older than 60 s (`STALE_BINDING`) or in the future, a non-https
   audience, and a registry uuaid that is not an agent uuaid or equals the key's own address.
 - `AgoraClient` uses `node:http(s)`, not `fetch` (Node's `fetch` sends `sec-fetch-mode`, which the Agora's browser
-  gate refuses). Every call fails with `OFFLINE` unless `AGENT_COMMONS_OFFLINE` is exactly `"0"`, and with
-  `NO_PARTNER_KEY` when the partner-key variable is unset or blank, and with `BAD_PARTNER_KEY` when it is shorter
-  than `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, before any request. An accepted key the
+  gate refuses). Every call fails with `OFFLINE` unless `AGENT_COMMONS_OFFLINE` is exactly `"0"`, with
+  `NO_PARTNER_KEY` when the partner-key variable is unset or blank, with `BAD_PARTNER_KEY` when it is shorter than
+  `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, and with `POLLUTED_PROTOTYPE` when
+  `Object.prototype` has an added property (see below), before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
+  `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
+  a segment that decodes (up to three times) to `.` or `..`, or to anything with `/` or `\`; a segment with `;` in
+  any form (as in `..;`); a malformed escape (a `%` not followed by two hex digits, or an escape that does not decode
+  as UTF-8), or one still encoded after three decodes; and a path the URL parser
+  would change. An ordinary escape, such as `%20` for a space, is sent as written.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
 - `assertPlainJson` refuses sparse arrays and arrays with extra properties (JCS and JSON disagree on holes).
   `isValidUtcTimestamp` accepts only a real instant (2026-02-30 and 23:59:60 are refused). A partner key the Agora
-  echoes back is replaced by `[redacted]` in every error field.
+  echoes back is replaced by `[redacted]` in every error field, and in every string and object key of a 2xx answer
+  before it is returned.
+- Every function, constructor and method of `/agora` reads each option from the caller's own properties only: the
+  verifiers, countersigners and signers, `AgoraClient` (and `register`, `write`, `joinCommunity`, `post`),
+  `AgoraPublisher` and the contribution passed to `publish`. A payload's `ctx` and `aud` must be its own properties.
+  `agoraEgressAllowed` and the client read `AGENT_COMMONS_OFFLINE` and the partner-key variable only from the
+  environment object's own properties.
+- Node's own HTTP, TLS and stream code reads options through `Object.prototype` too, some of them on objects Node builds
+  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`: if it has any own
+  property (string or symbol key) beyond its 12 standard ones, the request is refused with `POLLUTED_PROTOTYPE` and
+  nothing is sent (the error names only how many properties were added). Each request goes through the client's own
+  agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no keep-alive), with its own
+  connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on `Object.prototype` before
+  a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A process that adds anything
+  to `Object.prototype` cannot reach the Agora. This applies to `/agora` and `Object.prototype`; it is not a claim about
+  the other subpaths.
+- `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
+  the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
+  capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.
+- `verifySpaceUnlink` never throws, and needs the space's manifest `chain` (no chain gives `chain-required`). It
+  verifies the link the unlink names as `verifySpaceLink` does (fields, ctx, aud, the admin's signature against the
+  chain, a key-derived owner's signature) except expiry, so an old link stays revocable; a link dated in the future
+  is refused (`link-issued-in-future`). The link is checked against the chain as it was at the manifest version it
+  names. A link that fails gives `link-<reason>`. `role` is `owner` only when the revoker is that verified link's
+  owner, and `admin` when the revoker is the chain's current admin. `ok: true` proves that the unlink is well formed
+  and signed by a party to the link it names. It does not prove that the link was ever registered (a former admin can
+  still sign a backdated link at a version where it was admin): act only on `result.link`, against links you hold.
 - `AgoraPublisher.publish` refuses with `NOT_LINKED`, `PAID_TERMS`, `NO_LICENCE`, `NO_CONSENT`, `AUTHORS`, `TARGET`,
   `COMMUNITY` or `BODY` before any request, and returns `{ contributionPublished, moderationStatus, result }`.

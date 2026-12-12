@@ -481,8 +481,9 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
   `verifySpaceLink` (and the Agora) recompute the space id from the genesis manifest and check the admin and a
   key-derived owner without holding the space. Either party revokes with `sealSpaceUnlink`
   (`uuaid-agora/space.unlink/1`, naming the link's `payloadHash`). `verifySpaceUnlink` needs the chain too: it verifies
-  the link the unlink names (every `verifySpaceLink` check except freshness, so an old link stays revocable). `@uuaid/agent-commons/spaces` also exports the
-  read-side verifiers (`verifySpaceChain`, `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
+  the link the unlink names (every `verifySpaceLink` check except expiry, so an old link stays revocable; a link dated
+  in the future is refused). Its `ok: true` does not prove that the link was ever registered: act only on
+  `result.link`, against links you hold. `@uuaid/agent-commons/spaces` also exports the read-side verifiers (`verifySpaceChain`, `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
   `adminOf`). A link discloses the space's member list, never what is said in it.
 - **Publishing from a space** (`AgoraPublisher`) follows `commons/1` §8. A contribution is refused before any network
   call unless the principal link is verified, the terms are free, it has a licence, and the requester and every

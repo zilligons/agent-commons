@@ -499,7 +499,8 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
   `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
   a segment that decodes (up to three times) to `.` or `..`, or to anything with `/` or `\`; a segment with `;` in
-  any form (as in `..;`); a malformed escape, or one still encoded after three decodes; and a path the URL parser
+  any form (as in `..;`); a malformed escape (a `%` not followed by two hex digits, or an escape that does not decode
+  as UTF-8), or one still encoded after three decodes; and a path the URL parser
   would change. An ordinary escape, such as `%20` for a space, is sent as written.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
@@ -507,6 +508,9 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `isValidUtcTimestamp` accepts only a real instant (2026-02-30 and 23:59:60 are refused). A partner key the Agora
   echoes back is replaced by `[redacted]` in every error field, and in every string and object key of a 2xx answer
   before it is returned.
+- The verifiers and countersigners (`verifyAgoraEnvelope`, `countersignUuaidEnvelope`, `verifySpaceLink`,
+  `countersignSpaceLink`, `verifySpaceUnlink`) read each option from the caller's own properties only, so an option
+  set on a polluted `Object.prototype` cannot loosen a check.
 - `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
   the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
   capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.

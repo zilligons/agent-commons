@@ -90,7 +90,7 @@ const mutations = [
   ["RT-F1-unlink-chain-optional", "RT-F1:", "RT-F1-chain-required",
     (t) => replace(t, 'if (chain === undefined || chain === null) return no("chain-required");', ""), AGORA],
   ["RT-F1-unlink-may-throw", "RT-F1:", "RT-F1-never-throws",
-    (t) => replace(t, 'try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }', "return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs });"), AGORA],
+    (t) => replace(t, '} catch { return { ok: false, reason: "unverifiable" }; } // S2', '} finally { /* the pole removed the catch */ } // S2'), AGORA],
   ["RT-F1-old-link-must-be-fresh", "RT-F1:", "RT-F1-old-link-revocable",
     (t) => replace(t, "atLinkManifest: true, allowExpired: true", "atLinkManifest: true, allowExpired: false"), AGORA],
   ["RT-F1-old-link-checked-at-head", "RT-F1:", "RT-F1-old-link-revocable-after-space-changed",
@@ -122,6 +122,15 @@ const mutations = [
     (t) => replace(t, 'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
   ["RT-R2-bad-escape-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
     (t) => replace(t, 'catch { return "a malformed percent escape"; }', "catch { return null; }"), AGORA],
+  // RedTeam review of dd5f758 (S2) and the Lead's S3: each new guard must also be load-bearing
+  ["RT-S2-verify-options-implicit", "RT-S2:", "RT-S2-atLinkManifest",
+    (t) => replace(t, "requireOwner: true, atLinkManifest: false, allowExpired: false })", "requireOwner: true })"), AGORA],
+  ["RT-S2-countersign-options-implicit", "RT-S2:", "RT-S2-countersignSpaceLink",
+    (t) => replace(t, "requireOwner: false, atLinkManifest: false, allowExpired: false })", "requireOwner: false })"), AGORA],
+  ["RT-S2-options-read-inherited", "RT-S2:", "RT-S2-option now",
+    (t) => replace(t, "given && Object.hasOwn(options, k) && options[k] !== undefined", "given && options[k] !== undefined"), AGORA],
+  ["RT-S3-stray-percent-sent", "RT-S3:", "RT-S3-stray-percent-refused",
+    (t) => replace(t, "if (STRAY_PERCENT.test(raw)) return", "if (false) return"), AGORA],
 ];
 
 let expectedTests;

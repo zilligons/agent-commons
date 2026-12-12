@@ -804,3 +804,58 @@ test("RT-R2: an encoded /, \\ or ;, a double-encoded dot or a bad escape in a wr
   assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
     ["/agentnet/entries", "/agentnet/communities/agentnet/a%20b/membership", "/agentnet/communities/agentnet/50%25/membership"], "RT-R2-ordinary-escapes-send");
 });
+
+// ---- RedTeam review of dd5f758 (S2) and the Lead's S3: each has one named test, red on dd5f758 and green after ----
+
+// S2: set keys on Object.prototype (as a prototype-pollution bug elsewhere in a process would), run fn, then restore.
+function withPolluted(props, fn) {
+  const keys = Object.keys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${k} is clean before the test`);
+  try { for (const k of keys) Object.prototype[k] = props[k]; return fn(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}
+
+test("RT-S2: an option set on a polluted Object.prototype cannot switch a space-link check off", () => {
+  const { admin, owner, chain, sealed, both } = linked();
+  const g = growingSpace(); const OLD = Date.parse("2024-06-01T12:00:00.000Z");
+  const linkV2 = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: g.chainV2, repository: REPO, owner: g.owner._identity.uuaid, now: () => OLD }), keychain: g.owner, chain: g.chainV2, now: () => OLD });
+  const late = () => NOW + SPACE_LINK_MAX_AGE_MS + 1;
+  // RedTeam's two (internal options): a link at an old manifest version, and an expired link.
+  withPolluted({ atLinkManifest: true }, () => assert.equal(verifySpaceLink(linkV2, { chain: g.chainV3, now: () => OLD }).reason, "not-head-manifest", "RT-S2-atLinkManifest"));
+  withPolluted({ allowExpired: true }, () => assert.equal(verifySpaceLink(both, { chain, now: late }).reason, "expired", "RT-S2-allowExpired"));
+  withPolluted({ allowExpired: true }, () => assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: owner, chain, now: late }), code("LINK"), "RT-S2-countersignSpaceLink"));
+  // The public options a caller usually leaves out.
+  const old = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => OLD }), keychain: owner, chain, now: () => OLD });
+  withPolluted({ now: () => OLD }, () => assert.equal(verifySpaceLink(old, { chain }).reason, "expired", "RT-S2-option now"));
+  const long = resign({ ...both.payload, not_after: new Date(NOW + 60 * 60_000).toISOString() }, admin, owner);
+  withPolluted({ maxAgeMs: 10 * 365 * 86_400_000 }, () => assert.equal(verifySpaceLink(long, { chain, now: at }).reason, "ttl-too-long", "RT-S2-option maxAgeMs"));
+  const elsewhere = "https://other.example";
+  const away = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, aud: elsewhere, now: at }), keychain: owner, chain, aud: elsewhere, now: at });
+  withPolluted({ aud: elsewhere }, () => assert.equal(verifySpaceLink(away, { chain, now: at }).reason, "wrong-aud", "RT-S2-option aud"));
+  const crowd = Array.from({ length: 7 }, () => key()).reduce((env, k2) => cosign(env, k2), both);
+  withPolluted({ maxSignatures: 100 }, () => assert.equal(verifySpaceLink(crowd, { chain, now: at }).reason, "too-many-signatures", "RT-S2-option maxSignatures"));
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  withPolluted({ chain }, () => {
+    assert.equal(verifySpaceLink(both, { now: at }).ok, false, "RT-S2-option chain");
+    assert.equal(verifySpaceUnlink(byOwner, { link: both, now: at }).reason, "chain-required", "RT-S2-option chain");
+  });
+  // Nothing is left on the prototype, and an own option still works (positive controls).
+  for (const k of ["atLinkManifest", "allowExpired", "now", "maxAgeMs", "aud", "maxSignatures", "chain"]) assert.equal(Object.hasOwn(Object.prototype, k), false);
+  assert.equal(verifySpaceLink(both, { chain, now: at }).ok, true, "RT-S2-own-options-still-work");
+  assert.equal(verifySpaceLink(away, { chain, aud: elsewhere, now: at }).ok, true, "RT-S2-own-options-still-work");
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: at }).ok, true, "RT-S2-own-options-still-work");
+});
+
+test("RT-S3: a % that does not start a two-hex-digit escape is refused before any request; an encoded % still sends", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  const W = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
+  for (const path of ["/agentnet/%zz/admin", "/agentnet/a%/x", "/agentnet/%2/x", "/agentnet/x%g0y", "/agentnet/%%2e%2e/x"]) {
+    await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-S3-stray-percent-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-S3-no-request-sent");
+  // Positive controls: slugs with a literal % are encoded by the client (%25) and still send.
+  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "1" });
+  await c.joinCommunity({ source: "agentnet", slug: "%zz", sourceId: "2" });
+  assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
+    ["/agentnet/communities/agentnet/50%25/membership", "/agentnet/communities/agentnet/%25zz/membership"], "RT-S3-encoded-percent-sends");
+});

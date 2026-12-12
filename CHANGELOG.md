@@ -44,10 +44,12 @@ RedTeam found F1 to F4 in its review of PR #9, and they were fixed before this r
   could send the partner key and the capability to another path on the same origin. A path with a `.` or `..`
   segment, plain or percent-encoded, is now refused before any request. So are the forms a proxy might decode before
   it routes: a segment that decodes (up to three times) to `.` or `..` or to anything with `/` or `\`, any `;` (as in
-  `..;`), and a malformed or too-deep escape.
+  `..;`), and a malformed escape (a `%` not followed by two hex digits, or one that does not decode) or a too-deep one.
 - **F4: the partner key never comes back in a result.** A successful answer that echoed the partner key was returned
   as it was. The key is now redacted in every string and key of the answer before it is returned, as it already was in
   every error field.
+- **Options cannot come from `Object.prototype`.** The verifiers and countersigners read each option from the caller's
+  own properties only, so an option set on a polluted `Object.prototype` cannot loosen a check.
 
 ## 1.0.1 (2026-11-09 08:00 UTC)
 

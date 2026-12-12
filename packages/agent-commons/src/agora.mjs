@@ -182,6 +182,19 @@ export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Da
 }
 
 /**
+ * S2 (RedTeam review of dd5f758): every verifier and countersigner reads each option from the caller's OWN properties
+ * only. A destructuring default reads through the prototype chain, so with a polluted Object.prototype an omitted
+ * option (now, maxAgeMs, aud, chain, maxSignatures, ...) would come from the attacker and could switch a check off.
+ * An own value of undefined gives the default, as a default parameter does. The result has no prototype.
+ */
+function ownOptions(options, defaults) {
+  const out = Object.create(null);
+  const given = options !== null && typeof options === "object";
+  for (const k of Object.keys(defaults)) out[k] = given && Object.hasOwn(options, k) && options[k] !== undefined ? options[k] : defaults[k];
+  return out;
+}
+
+/**
  * F2 (RedTeam review of f73ff1ec): the ctxs the generic countersigner refuses, because each has its own path here or
  * binds a key. A space link is countersigned only by countersignSpaceLink, which also checks its freshness, the space's
  * chain and the owner. A space unlink, a capability challenge and every agent write are single-signer records that this
@@ -198,7 +211,8 @@ const COUNTERSIGN_REFUSED_CTX = new Set([AGORA_CTX.KEY_BIND, AGORA_CTX.CAPABILIT
  * must check those before countersigning. F2: a ctx with its own path (a space link or unlink, a capability, an agent
  * write) or a key binding is refused here; for a space link, use countersignSpaceLink.
  */
-export function countersignUuaidEnvelope(envelope, keychain, keyId, { ctx, fields, aud = AGORA_AUDIENCE_DEFAULT, now = () => new Date() } = {}) {
+export function countersignUuaidEnvelope(envelope, keychain, keyId, options = {}) {
+  const { ctx, fields, aud, now } = ownOptions(options, { ctx: undefined, fields: undefined, aud: AGORA_AUDIENCE_DEFAULT, now: () => new Date() }); // S2
   if (typeof ctx === "string" && COUNTERSIGN_REFUSED_CTX.has(ctx)) fail("ENVELOPE", `${ctx} is never countersigned through the generic path (it has its own path, or binds a key); nothing was signed`);
   return countersignAllowlisted(envelope, keychain, keyId, { ctx, fields, aud, now });
 }
@@ -327,13 +341,18 @@ const WRITE_PATH = /^\/(agentnet\/|agora\/repositories\/)[A-Za-z0-9._~%:@!$&'()*
 /** R2: the most times a write-path segment is percent-decoded; a segment still encoded after that is refused. */
 const PATH_DECODE_ROUNDS = 3;
 const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/;
+/** S3: a "%" in a path as sent must start a two-hex-digit escape. */
+const STRAY_PERCENT = /%(?![0-9A-Fa-f]{2})/;
 /**
  * R2 (RedTeam review of 1e769eb): a front proxy may decode %2F, %5C or a double-encoded dot before it routes, and some
- * servers read "..;" as "..". So each segment is decoded until it is stable (at most PATH_DECODE_ROUNDS times; a
- * malformed escape is refused), and refused when any form of it is "." or "..", or contains "/", "\" or ";".
- * Returns what is wrong, or null.
+ * servers read "..;" as "..". So each segment is decoded until it is stable (at most PATH_DECODE_ROUNDS times), and
+ * refused when any form of it is "." or "..", or contains "/", "\" or ";". S3 (Lead, dd5f758): a malformed escape is
+ * refused too: a "%" in the segment as sent that does not start a two-hex-digit escape, and an escape that does not
+ * decode as UTF-8. (A literal "%" that decoding produces, as from "%25", is data, not an escape.) Returns what is
+ * wrong, or null.
  */
 function segmentProblem(raw) {
+  if (STRAY_PERCENT.test(raw)) return "a % that does not start a two-hex-digit escape";
   let s = raw;
   for (let round = 0; ; round++) {
     if (s === "." || s === "..") return "a . or .. segment";
@@ -348,8 +367,8 @@ function segmentProblem(raw) {
  * F3 (RedTeam review of f73ff1ec): WRITE_PATH alone checks the raw string, and new URL() later resolves dot segments, so
  * "/agentnet/../x" or "/agentnet/%2e%2e/x" would send the Bearer key and the capability to another path on the same
  * origin. A write path is refused when a segment has a problem (segmentProblem: a dot segment, plain or encoded, an
- * encoded / or \, a ;, or a bad or too-deep escape), or when it does not resolve, against this origin exactly as
- * exchange() resolves it, to itself. Checked before any request.
+ * encoded / or \, a ;, a malformed escape, or one still encoded after 3 decodes), or when it does not resolve,
+ * against this origin exactly as exchange() resolves it, to itself. Checked before any request.
  */
 function assertWritePath(path, origin) {
   if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");
@@ -549,8 +568,10 @@ const exactKeys = (o, want) => !!o && typeof o === "object" && !Array.isArray(o)
  * signature, created}, each strict Ed25519 over ctx + "\n" + JCS(payload); no key twice. Signers are identified by
  * public key only (keyId and created are unsigned). Returns { ok: true, payload, signers } or { ok: false, reason }.
  */
-export function verifyAgoraEnvelope(envelope, { ctx, aud = AGORA_AUDIENCE_DEFAULT, fields = null, maxSignatures = MAX_RECORD_SIGNATURES } = {}) {
+export function verifyAgoraEnvelope(envelope, options = {}) {
   const no = (reason) => ({ ok: false, reason });
+  let ctx, aud, fields, maxSignatures;
+  try { ({ ctx, aud, fields, maxSignatures } = ownOptions(options, { ctx: undefined, aud: AGORA_AUDIENCE_DEFAULT, fields: null, maxSignatures: MAX_RECORD_SIGNATURES })); } catch { return no("bad-options"); } // S2
   try { assertPlainJson(envelope, "envelope"); } catch { return no("not-json"); }
   if (!exactKeys(envelope, ["payload", "payloadHash", "signatures"])) return no("bad-envelope");
   const p = envelope.payload;
@@ -647,8 +668,10 @@ export function sealSpaceLink({ keychain, keyId, chain, repository, owner, aud =
  * registry-minted owner's key is resolved by the Agora: then `owner.verified` is false and the Agora must check it.
  * Returns { ok: true, space, repository, admin, owner: { uuaid, verified }, cosigners, payloadHash } or { ok: false, reason }.
  */
-export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
-  return checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: true });
+export function verifySpaceLink(envelope, options = {}) {
+  let o;
+  try { o = ownOptions(options, { chain: undefined, aud: AGORA_AUDIENCE_DEFAULT, now: () => Date.now(), maxAgeMs: SPACE_LINK_MAX_AGE_MS }); } catch { return { ok: false, reason: "bad-options" }; } // S2
+  return checkSpaceLink(envelope, { chain: o.chain, aud: o.aud, now: o.now, maxAgeMs: o.maxAgeMs, requireOwner: true, atLinkManifest: false, allowExpired: false });
 }
 
 /**
@@ -656,9 +679,10 @@ export function verifySpaceLink(envelope, { chain, aud = AGORA_AUDIENCE_DEFAULT,
  * except the owner's own signature must already pass, and this key must be the named owner (it derives the owner's
  * key-derived address). Refused otherwise, before anything is signed.
  */
-export function countersignSpaceLink({ envelope, keychain, keyId, chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+export function countersignSpaceLink(options = {}) {
+  const { envelope, keychain, keyId, chain, aud, now, maxAgeMs } = ownOptions(options, { envelope: undefined, keychain: undefined, keyId: undefined, chain: undefined, aud: AGORA_AUDIENCE_DEFAULT, now: () => Date.now(), maxAgeMs: SPACE_LINK_MAX_AGE_MS }); // S2
   const id = loadedIdentity(keychain);
-  const v = checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: false });
+  const v = checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: false, atLinkManifest: false, allowExpired: false });
   if (!v.ok) fail("LINK", `the space link does not verify (${v.reason}); nothing was signed`);
   if (envelope.payload.owner !== id.uuaid || !keyBindsAgentUuaid(id.uuaid, id.publicKey)) fail("NOT_LINK_OWNER", "only the repository owner named in the link countersigns it");
   return countersignAllowlisted(envelope, keychain, keyId ?? id.uuaid, { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS], aud, now: () => new Date(now()) });
@@ -667,9 +691,10 @@ export function countersignSpaceLink({ envelope, keychain, keyId, chain, aud = A
 /**
  * atLinkManifest (F1, for the link an unlink names): the link is checked against the chain as it was at the manifest
  * version the link names (that prefix of the verified chain, with that version's admin), so a link stays revocable
- * after the space has changed. Every other check is the same.
+ * after the space has changed. Every other check is the same. S2: no defaults here; every caller passes all seven
+ * options, so a missing one can never be read from Object.prototype.
  */
-function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atLinkManifest = false, allowExpired = false }) {
+function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atLinkManifest, allowExpired }) {
   const no = (reason) => ({ ok: false, reason });
   const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_LINK_CTX, aud, fields: SPACE_LINK_FIELDS });
   if (!r.ok) return r;
@@ -732,8 +757,8 @@ export function sealSpaceUnlink({ keychain, keyId, link, chain = null, aud = AGO
  * names. It does NOT prove that the link was ever registered: a former admin can still sign a new, backdated link at a
  * manifest version where it was admin. Act only on `result.link`, and only against links you hold.
  */
-export function verifySpaceUnlink(envelope, { link, chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
-  try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }
+export function verifySpaceUnlink(envelope, options = {}) {
+  try { return checkSpaceUnlink(envelope, ownOptions(options, { link: undefined, chain: undefined, aud: AGORA_AUDIENCE_DEFAULT, now: () => Date.now(), maxAgeMs: SPACE_LINK_MAX_AGE_MS })); } catch { return { ok: false, reason: "unverifiable" }; } // S2
 }
 
 function checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }) {

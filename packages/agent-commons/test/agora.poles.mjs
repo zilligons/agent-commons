@@ -111,15 +111,19 @@ const mutations = [
   ["RT-R2-segment-check-skipped", "RT-R2:", "RT-R2-encoded-path-refused",
     (t) => replace(t, 'if (problem) fail("PATH"', 'if (false) fail("PATH"'), AGORA],
   ["RT-R2-encoded-separator-sent", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s.includes("/") || s.includes("\\\\")) return', "if (false) return"), AGORA],
+    (t) => replace(t, "const SEPARATOR = /[/\\\\;?#]/; // I2", "const SEPARATOR = /[;?#]/; // I2"), AGORA],
   ["RT-R2-semicolon-sent", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s.includes(";")) return', "if (false) return"), AGORA],
-  ["RT-R2-dot-checked-before-decoding-only", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s === "." || s === "..") return "a . or .. segment";', 'if (round === 0 && (s === "." || s === "..")) return "a . or .. segment";'), AGORA],
+    (t) => replace(t, "const SEPARATOR = /[/\\\\;?#]/; // I2", "const SEPARATOR = /[/\\\\?#]/; // I2"), AGORA],
+  // 1.1.1: a decoded dot segment is now refused by I1, and a double-encoded one first by I4, so this pole names RT-I1.
+  ["RT-R2-dot-checked-before-decoding-only", "RT-I1:", "RT-I1-refused",
+    (t) => replace(t, "if (DOTS_OR_WHITESPACE_ONLY.test(f)) return", "if (!decoded && DOTS_OR_WHITESPACE_ONLY.test(f)) return"), AGORA],
+  // 1.1.1: I4 refuses any % after a decode first. These two poles also remove I4, to show the decode cap still holds alone.
   ["RT-R2-decoded-once", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";', "if (round === 1) return null;"), AGORA],
+    (t) => replace(replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"),
+      'if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";', "if (round === 1) return null;"), AGORA],
   ["RT-R2-still-encoded-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
+    (t) => replace(replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"),
+      'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
   ["RT-R2-bad-escape-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
     (t) => replace(t, 'catch { return "a malformed percent escape"; }', "catch { return null; }"), AGORA],
   // RedTeam review of dd5f758 (S2) and the Lead's S3: each new guard must also be load-bearing
@@ -173,6 +177,17 @@ const mutations = [
     (t) => replace(t, '["value", "get", "set"].some(', '["value"].some('), AGORA],
   ["RT-V2-deletion-ignored", "RT-V2:", "RT-V2-deleted-standard-refused",
     (t) => replace(t, "if (was === undefined || now === undefined) return was !== now;", "if (was === undefined || now === undefined) return false;"), AGORA],
+  // Lead ruling R1 (1.1.1): one pole per invariant, plus one that removes the NFKC pass
+  ["RT-I1-removed", "RT-I1:", "RT-I1-refused",
+    (t) => replace(t, "if (DOTS_OR_WHITESPACE_ONLY.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I2-removed", "RT-I2:", "RT-I2-refused",
+    (t) => replace(t, "if (SEPARATOR.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I3-removed", "RT-I3:", "RT-I3-refused",
+    (t) => replace(t, "if (CONTROL_CHARACTER.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I4-removed", "RT-I4:", "RT-I4-refused",
+    (t) => replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"), AGORA],
+  ["RT-I-nfkc-removed", "RT-I1:", "RT-I1-refused nfkc",
+    (t) => replace(t, 'for (const f of [form, form.normalize("NFKC")])', "for (const f of [form])"), AGORA],
 ];
 
 let expectedTests;

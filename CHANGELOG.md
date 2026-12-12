@@ -21,6 +21,15 @@ Changes since 1.1.0:
   Settings on `http.globalAgent` or `https.globalAgent`, a replaced global agent, and Node's environment proxy
   (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or `HTTPS_PROXY`) do not apply to Agora requests, which connect directly
   (this has been so since 1.1.0; tested on Node 22.23.2 and 24.21.0).
+- **Agora write paths are checked by rule, not by a list of forms.** A server or proxy may apply Unicode NFKC, IIS-style
+  `%u` decoding, or trim NUL, whitespace or `?` before it routes. So every form of each segment (as written, after
+  each decode, and the NFKC form of each) must not be made only of dots or whitespace, must not contain `/ \ ; ? #`
+  or a control character, and after a decode must not contain `%`. Newly refused: fullwidth and one-dot-leader dots
+  (`%EF%BC%8E`, `%E2%80%A5`), `..%00` and other encoded controls, `..%20`, `..%3F`, `%23`, the fullwidth and small
+  forms of `/ \ ; ? #`, `%25u002e` and any other double encoding, and an empty segment (`//` or a trailing `/`). Tamil,
+  accented letters, emoji, a space inside a word and an ordinary escape such as `%41` are still sent as written.
+  **The cost:** a slug or segment with a literal `%`, `?` or `#`, or made only of dots or whitespace, is now refused
+  (`;` already was). The slug `50%` was sent in 1.1.0 (as `50%25`) and is refused in 1.1.1.
 - **Tests:** the transport FIFO test waits for its second callback instead of a fixed 80 ms, which a loaded machine
   could outrun. `npm test` now removes every temp dir it makes (one run left 129 in 1.1.0).
 

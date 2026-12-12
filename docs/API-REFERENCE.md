@@ -498,11 +498,17 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `Object.prototype` has an added property (see below), before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
-  `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
-  a segment that decodes (up to three times) to `.` or `..`, or to anything with `/` or `\`; a segment with `;` in
-  any form (as in `..;`); a malformed escape (a `%` not followed by two hex digits, or an escape that does not decode
-  as UTF-8), or one still encoded after three decodes; and a path the URL parser
-  would change. An ordinary escape, such as `%20` for a space, is sent as written.
+  `write` refuses (`PATH`), before any request, a path with a segment that breaks one of these rules in any of its
+  forms: as written, after each percent-decode (up to three), and the Unicode NFKC form of each. A segment may not be
+  made only of dots or whitespace (so `.`, `..`, `...`, `.. `, an empty segment as in `//` or a trailing `/`, and
+  fullwidth or one-dot-leader dots, which NFKC turns into `.`). It may not contain `/`, `\`, `;`, `?` or `#`
+  (including their fullwidth and small forms). It may not contain a control character (below U+0020, or U+007F). And
+  after a decode it may not contain `%` (so a literal `%`, sent as `%25`, and any double encoding are refused). A
+  malformed escape (a `%` not followed by two hex digits, or an escape that does not decode as UTF-8), a segment still
+  encoded after three decodes, and a path the URL parser would change are refused too. An ordinary escape, such as
+  `%20` for a space inside a word, is sent as written, and so are non-ASCII letters (Tamil, accented letters, emoji).
+  The cost, since 1.1.1: a slug or path segment with a literal `%`, `?` or `#`, or made only of dots or whitespace,
+  cannot be written (`;` already could not); for example the slug `50%`, which 1.1.0 sent as `50%25`.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
 - `assertPlainJson` refuses sparse arrays and arrays with extra properties (JCS and JSON disagree on holes).

@@ -93,6 +93,8 @@ test("MemoryLoopbackTransport: unique instance qualifiers and duplicate rejectio
 test("MemoryLoopbackTransport: async subscriptions execute strictly in FIFO order (two-pole)", async () => {
   const transport = new MemoryLoopbackTransport();
   const executionLog = [];
+  let secondFinished;
+  const secondDone = new Promise((resolve) => { secondFinished = resolve; });
 
   const unsubscribe = transport.subscribe(transport.sourceId, async (item) => {
     executionLog.push(`start:${item.seq}`);
@@ -103,13 +105,18 @@ test("MemoryLoopbackTransport: async subscriptions execute strictly in FIFO orde
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     executionLog.push(`end:${item.seq}`);
+    if (item.seq === 2) secondFinished();
   });
 
   await transport.deliver({ id: "msg-fifo-1" });
   await transport.deliver({ id: "msg-fifo-2" });
 
-  // Wait for queue processing to drain
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  // V3 (RedTeam, 842be3a): wait until the 2nd callback has finished, not a fixed 80 ms, which a loaded machine
+  // can outrun. The wait is bounded, so a queue that never runs the 2nd callback fails here and does not hang.
+  let bound;
+  try {
+    await Promise.race([secondDone, new Promise((_, reject) => { bound = setTimeout(() => reject(new Error("the 2nd subscription callback did not finish within 5 s")), 5000); })]);
+  } finally { clearTimeout(bound); }
 
   // Control pole: Must be strictly serialized start:1, end:1, start:2, end:2 (no start:2 before end:1)
   assert.deepEqual(

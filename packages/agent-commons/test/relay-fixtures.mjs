@@ -19,6 +19,7 @@ import { openRelay, ROSTER_V, POLICY_V } from "../src/relay/roster.mjs";
 import * as E from "../src/relay/enroll.mjs";
 import { signEnrollmentRequest } from "../src/relay/enroll.mjs";
 import { RELAY_TEST_AUD } from "../src/relay/auth.mjs";
+import { tempDir } from "./tmp-cleanup.mjs";
 
 process.env.AGENT_COMMONS_PROVIDER_REQUESTS_ENABLED = "0";
 
@@ -50,7 +51,7 @@ export const keySeedHex = (identity) => {
 };
 
 export function scratch() {
-  const dir = mkdtempSync(join(tmpdir(), "relay-l0-"));
+  const dir = tempDir(join(tmpdir(), "relay-l0-"));
   return { dir, path: join(dir, "relay-test.db") };
 }
 

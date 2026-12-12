@@ -19,9 +19,10 @@ import { RELAY_TEST_AUD } from "../src/relay/auth.mjs";
 import { handleMemberRecord } from "../src/relay/board.mjs";
 import { setup, keySeedHex, decision, approval, ownerConfirm, outboxFor, seatMessage, sendSeatMessage, laneD0, promoteC1, eligibleForC2, createDecision, addVerdict, taskArgs, T0, MIN, HOUR, DAY } from "./relay-fixtures.mjs";
 import { relayFor, send, signedSeed, TMP } from "./relay-http.mjs";
+import { tempDir } from "./tmp-cleanup.mjs";
 
 const CLI = fileURLToPath(new URL("../src/relay/client.mjs", import.meta.url));
-const stateDir = () => { const d = mkdtempSync(join(TMP, "relay-l1-agent-")); chmodSync(d, 0o700); return d; };
+const stateDir = () => { const d = tempDir(join(TMP, "relay-l1-agent-")); chmodSync(d, 0o700); return d; };
 const client = (t, dir = stateDir(), url = `http://127.0.0.1:${t.r.port}`) => new RelayClient({ stateDir: dir, relayUrl: url, clock: () => t.now() });
 const fleet = (t, by, type, rec, at = t.now()) => send(t, signedSeed(keySeedHex(t.fx.keys[by]), "POST", `/v1/fleet/records/${type}`, rec, at));
 

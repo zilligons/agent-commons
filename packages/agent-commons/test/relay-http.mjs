@@ -11,13 +11,14 @@ import { randomBytes } from "node:crypto";
 import { startRelay } from "../src/relay/server.mjs";
 import { IDENTITY_AUTH_HEADER, PRINCIPAL_HEADER, RELAY_TEST_AUD, RELAY_SIG_HEADER, signIdentityRequest, verifyRelayResponse } from "../src/relay/auth.mjs";
 import { keySeedHex, T0 } from "./relay-fixtures.mjs";
+import { tempDir } from "./tmp-cleanup.mjs";
 
 export const TMP = realpathSync(tmpdir());
 export const iso = (ms) => new Date(ms).toISOString();
 
 /** A private test-mode directory holding the clock file. */
 export function testDir(at = T0) {
-  const dir = mkdtempSync(join(TMP, "relay-l1-tm-"));
+  const dir = tempDir(join(TMP, "relay-l1-tm-"));
   writeFileSync(join(dir, "clock"), `${at}\n`, { mode: 0o600 });
   return dir;
 }

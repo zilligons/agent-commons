@@ -11,6 +11,7 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { RELAY_TEST_AUD } from "../../src/relay/auth.mjs";
+import { tempDir } from "../tmp-cleanup.mjs";
 
 export const PKG = fileURLToPath(new URL("../../", import.meta.url));
 const NODE = process.execPath;
@@ -36,7 +37,7 @@ const sh = (cmd, cwd) => new Promise((resolve) => execFile("/bin/sh", ["-c", cmd
   resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, out: `${stdout}${stderr}` })));
 
 export async function localEnv({ log = () => {} } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "relay-l1-local-")));
+  const root = realpathSync(tempDir(join(tmpdir(), "relay-l1-local-")));
   const home = (n) => priv(join(root, n));
   const tm = (n) => priv(join(home(n), "tm"));
   for (const n of ["relay", "controller", "A", "B", "verify"]) { home(n); tm(n); }

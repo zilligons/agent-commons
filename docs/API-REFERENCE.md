@@ -508,9 +508,13 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `isValidUtcTimestamp` accepts only a real instant (2026-02-30 and 23:59:60 are refused). A partner key the Agora
   echoes back is replaced by `[redacted]` in every error field, and in every string and object key of a 2xx answer
   before it is returned.
-- The verifiers and countersigners (`verifyAgoraEnvelope`, `countersignUuaidEnvelope`, `verifySpaceLink`,
-  `countersignSpaceLink`, `verifySpaceUnlink`) read each option from the caller's own properties only, so an option
-  set on a polluted `Object.prototype` cannot loosen a check.
+- Every function, constructor and method of `/agora` reads each option from the caller's own properties only: the
+  verifiers, countersigners and signers, `AgoraClient` (and `register`, `write`, `joinCommunity`, `post`),
+  `AgoraPublisher` and the contribution passed to `publish`. A payload's `ctx` and `aud` must be its own properties.
+  `agoraEgressAllowed` and the client read `AGENT_COMMONS_OFFLINE` and the partner-key variable only from the
+  environment object's own properties. So an option or variable set on a polluted `Object.prototype` cannot loosen a
+  check, turn egress on, or choose where the partner key is sent. This applies to `/agora`; it is not a claim about
+  the other subpaths.
 - `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
   the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
   capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.

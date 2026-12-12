@@ -44,7 +44,7 @@ import { jcs } from "./vendor/pillar/identity/jcs.mjs";
 import { isStrictEd25519PublicKey, Keychain } from "./vendor/pillar/identity/keychain.mjs";
 import { keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
 import { IDENTITY_AUTH_HEADER, signIdentityRequestWithKeychain } from "./identity-request.mjs";
-import { verifySpaceChain } from "./spaces/driver.mjs";
+import { verifySpaceChain, SPACE_CHAIN_MAX_VERSIONS } from "./spaces/driver.mjs";
 
 export const IDENTITY_BINDING_TYPE = "uuaid.identity.binding.v1";
 export const AGORA_AUDIENCE_DEFAULT = "https://api.uuaid.org";
@@ -142,7 +142,7 @@ const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export function contentHash(value) { assertPlainJson(value); return "0x" + sha256Hex(Buffer.from(jcs(value), "utf8")); }
 
 function loadedIdentity(keychain) {
-  const id = keychain?._identity;
+  const id = own(keychain, "_identity"); // E1: a Keychain sets its own _identity; never Object.prototype's
   if (!id || typeof id.uuaid !== "string" || typeof id.publicKeyHex !== "string" || typeof keychain.sign !== "function") fail("NO_IDENTITY", "a loaded Agent Commons keychain is required");
   const publicKey = id.publicKeyHex.toLowerCase();
   if (!isStrictEd25519PublicKey(publicKey)) fail("WEAK_KEY", "this key is a small-order or non-canonical Ed25519 point; it cannot sign for the Agora"); // [RT-4]
@@ -154,8 +154,9 @@ function isOrigin(aud) { try { return agoraBase(aud) === aud; } catch { return f
 /** [G2] Refuse to sign a payload that does not name its own protocol (ctx) and the Agora it is for (aud). */
 function assertDomainSeparated(payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) fail("DOMAIN_SEPARATION", "an Agora payload is a JSON object");
-  if (!isRegisteredAgoraCtx(payload.ctx)) fail("DOMAIN_SEPARATION", "the payload needs a ctx from the locked registry (uuaid-agora/<record>/1), so its signature cannot serve another protocol (G2, D2)");
-  if (typeof payload.aud !== "string" || !isOrigin(payload.aud)) fail("DOMAIN_SEPARATION", "the payload needs aud, the origin of the Agora it is meant for (G2)");
+  const ctx = own(payload, "ctx"), aud = own(payload, "aud"); // E1: the payload's OWN ctx and aud, never Object.prototype's
+  if (!isRegisteredAgoraCtx(ctx)) fail("DOMAIN_SEPARATION", "the payload needs a ctx from the locked registry (uuaid-agora/<record>/1), so its signature cannot serve another protocol (G2, D2)");
+  if (typeof aud !== "string" || !isOrigin(aud)) fail("DOMAIN_SEPARATION", "the payload needs aud, the origin of the Agora it is meant for (G2)");
 }
 
 /**
@@ -172,7 +173,8 @@ export function agoraSigningBytes(payload) {
  * A @uuaid/core SignatureEnvelope, byte-compatible with sealEnvelope(payload, [{ key, keyId }]).
  * The private key never leaves the keychain: only keychain.sign(bytes) is called. [RT-4]
  */
-export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Date() } = {}) {
+export function sealUuaidEnvelope(payload, keychain, keyId, options = {}) {
+  const { now } = ownOptions(options, { now: () => new Date() }); // E1
   if (typeof keyId !== "string" || keyId.length < 1 || keyId.length > 256) fail("KEY_ID", "keyId must be a non-empty string");
   const { publicKey } = loadedIdentity(keychain);
   const message = agoraSigningBytes(payload); // [G2] ctx/aud checked there; [D1] ctx + "\n" + JCS(payload)
@@ -182,11 +184,15 @@ export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Da
 }
 
 /**
- * S2 (RedTeam review of dd5f758): every verifier and countersigner reads each option from the caller's OWN properties
- * only. A destructuring default reads through the prototype chain, so with a polluted Object.prototype an omitted
+ * S2 (RedTeam review of dd5f758) and E1 (Lead, e4121bf): every option bag in this module (verifiers, countersigners,
+ * signers, the Agora client and publisher) reads each option from the caller's OWN properties only. A destructuring default reads through the prototype chain, so with a polluted Object.prototype an omitted
  * option (now, maxAgeMs, aud, chain, maxSignatures, ...) would come from the attacker and could switch a check off.
  * An own value of undefined gives the default, as a default parameter does. The result has no prototype.
  */
+/** E1: the caller's OWN property `k` of `o` (an object), or undefined. Never read through the prototype chain. */
+function own(o, k) { return o !== null && (typeof o === "object" || typeof o === "function") && Object.hasOwn(o, k) ? o[k] : undefined; }
+/** E1: every verifySpaceChain call here passes its limit explicitly, so the limit is never read from Object.prototype. */
+function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }
 function ownOptions(options, defaults) {
   const out = Object.create(null);
   const given = options !== null && typeof options === "object";
@@ -232,7 +238,8 @@ function countersignAllowlisted(envelope, keychain, keyId, { ctx, fields, aud, n
  * The uuaid.identity.binding.v1 that links this key-derived address to a partner-minted registry agent. The signature
  * is Ed25519 over UTF-8("uuaid.identity.binding.v1\n" + JCS(binding)), 128 hex (the server's identityBindingSigningBytes).
  */
-export function buildIdentityBinding({ aud = AGORA_AUDIENCE_DEFAULT, registryUuaid, keychain, issuedAt, now = () => Date.now() } = {}) {
+export function buildIdentityBinding(options = {}) {
+  const { aud, registryUuaid, keychain, issuedAt, now } = ownOptions(options, { aud: AGORA_AUDIENCE_DEFAULT, registryUuaid: undefined, keychain: undefined, issuedAt: undefined, now: () => Date.now() }); // E1
   if (typeof aud !== "string" || aud.length > 256 || !/^https:\/\/[^/?#\s]+$/.test(aud)) fail("AUDIENCE", "aud is the registry origin, for example https://api.uuaid.org");
   if (typeof registryUuaid !== "string" || registryUuaid.length > 128 || !AGENT_UUAID.test(registryUuaid)) fail("REGISTRY_UUAID", "registryUuaid must be the partner-minted registry agent uuaid");
   const { uuaid, publicKey } = loadedIdentity(keychain);
@@ -283,8 +290,11 @@ function redactJsonSecret(value, secret) {
 export const PARTNER_KEY_MIN_LENGTH = 16;
 const PARTNER_KEY_SHAPE = /^[\x21-\x7e]+$/;
 
-/** [RT-2] Egress is allowed ONLY when AGENT_COMMONS_OFFLINE is exactly "0", independent of any policy. */
-export function agoraEgressAllowed(env = process.env) { return env?.AGENT_COMMONS_OFFLINE === "0"; }
+/**
+ * [RT-2] Egress is allowed ONLY when AGENT_COMMONS_OFFLINE is exactly "0", independent of any policy. E2: only the
+ * environment object's OWN property counts (process.env reads a missing name through Object.prototype).
+ */
+export function agoraEgressAllowed(env = process.env) { return own(env, "AGENT_COMMONS_OFFLINE") === "0"; }
 
 function agoraBase(url) {
   let u; try { u = new URL(String(url)); } catch { fail("BAD_URL", "url is not a URL"); }
@@ -300,7 +310,7 @@ function agoraBase(url) {
  */
 function partnerKey(env, name) {
   if (typeof name !== "string" || !/^[A-Z][A-Z0-9_]{0,63}$/.test(name)) fail("PARTNER_KEY_ENV", "partnerKeyEnv must be an environment variable name");
-  const value = env?.[name];
+  const value = own(env, name); // E2: the environment's OWN variable only
   if (typeof value !== "string" || value.trim() === "") fail("NO_PARTNER_KEY", `set ${name} to the partner API key (agora:write); it is read only from the environment`);
   const trimmed = value.trim();
   // V1 F3: refuse a value that is too short or has spaces or control characters BEFORE it is sent anywhere. The error
@@ -385,8 +395,12 @@ export class AgoraClient {
    * Bearer key from the environment. auth "self-agent": the key is its own principal (its key-derived address, after
    * register()); every request is signed with uuaid-identity-auth and no partner key is read or sent.
    */
-  constructor({ url = AGORA_AUDIENCE_DEFAULT, keychain, auth = "partner", keyId, registryUuaid, partnerKeyEnv = PARTNER_KEY_ENV_DEFAULT, env = process.env, now = () => Date.now(), timeoutMs = AGORA_TIMEOUT_MS } = {}) {
-    this.#url = agoraBase(url);
+  constructor(options = {}) {
+    // E1: an omitted url, env or other option is never read from Object.prototype (it would choose where the key goes).
+    const o = ownOptions(options, { url: AGORA_AUDIENCE_DEFAULT, keychain: undefined, auth: "partner", keyId: undefined, registryUuaid: undefined, partnerKeyEnv: PARTNER_KEY_ENV_DEFAULT, env: process.env, now: () => Date.now(), timeoutMs: AGORA_TIMEOUT_MS });
+    const { keychain, auth, registryUuaid, partnerKeyEnv, env, now, timeoutMs } = o;
+    let keyId = o.keyId;
+    this.#url = agoraBase(o.url);
     const id = loadedIdentity(keychain);
     if (!AUTH_MODES.includes(auth)) fail("AUTH_MODE", 'auth is "partner" or "self-agent"');
     if (auth === "self-agent") {
@@ -426,15 +440,15 @@ export class AgoraClient {
       // V1 F3: a server can echo request material back. Redact the partner key (and its Bearer form) from anything
       // copied into the error, so it never reaches message, serverError, reason or stack.
       const clean = (v) => redactSecret(String(v), key).slice(0, 300);
-      const serverError = json && typeof json.error === "string" ? clean(json.error) : `HTTP ${res.status}`;
-      fail(res.status === 409 ? "CONFLICT" : res.status === 429 ? "RATE_LIMITED" : `HTTP_${res.status}`, serverError, { status: res.status, serverError, ...(json && typeof json.reason === "string" ? { reason: clean(json.reason) } : {}) });
+      const serverError = typeof own(json, "error") === "string" ? clean(json.error) : `HTTP ${res.status}`;
+      fail(res.status === 409 ? "CONFLICT" : res.status === 429 ? "RATE_LIMITED" : `HTTP_${res.status}`, serverError, { status: res.status, serverError, ...(typeof own(json, "reason") === "string" ? { reason: clean(json.reason) } : {}) });
     }
     return key === null ? json : redactJsonSecret(json, key); // F4: a 2xx answer never returns the partner key either
   }
 
   #identityHeader(method, path, body) {
     const u = new URL(path, this.#url);
-    return signIdentityRequestWithKeychain({ keychain: this.#keychain, method, path: u.pathname, query: u.search.slice(1), body, audience: this.#url, created: new Date(this.#now()).toISOString() }).header;
+    return signIdentityRequestWithKeychain({ keychain: this.#keychain, method, path: u.pathname, query: u.search.slice(1), body, audience: this.#url, created: new Date(this.#now()).toISOString(), nonce: undefined }).header; // E1: nonce own (undefined = fresh)
   }
 
   /**
@@ -442,19 +456,21 @@ export class AgoraClient {
    * description?}, signed by this key (uuaid-identity-auth). The registry creates it unlisted and controlled by this key
    * alone. Returns the registry's answer, after checking it is a self-registration of exactly this key.
    */
-  async register({ displayName, description } = {}) {
+  async register(options = {}) {
+    const { displayName, description } = ownOptions(options, { displayName: undefined, description: undefined }); // E1
     if (this.#auth !== "self-agent") fail("AUTH_MODE", "register() is for a self-agent; a partner agent is minted by its partner");
     if (typeof displayName !== "string" || !displayName.trim() || displayName.length > 200) fail("DISPLAY_NAME", "displayName is 1 to 200 characters");
     if (description !== undefined && description !== null && (typeof description !== "string" || description.length > 2000)) fail("DESCRIPTION", "description is a string of at most 2,000 characters, or null");
     const id = loadedIdentity(this.#keychain);
     const body = { public_key: id.publicKey, display_name: displayName, ...(description !== undefined ? { description } : {}) };
     const r = await this.#call("PUT", `/agents/${id.uuaid}/registration`, body);
-    if (!r || r.agent !== id.uuaid || String(r.public_key ?? "").toLowerCase() !== id.publicKey || r.controlled_by !== "self") fail("REGISTRATION_MISMATCH", "the registry's answer is not a self-registration of this key");
+    if (!r || own(r, "agent") !== id.uuaid || String(own(r, "public_key") ?? "").toLowerCase() !== id.publicKey || own(r, "controlled_by") !== "self") fail("REGISTRATION_MISMATCH", "the registry's answer is not a self-registration of this key");
     return r;
   }
 
   /** One write: challenge -> capability -> the signed write. Each capability is used exactly once and never retried. [RT-6] */
-  async write({ method = "POST", path, action, audience, target, fields = {} }) {
+  async write(options = {}) {
+    const { method, path, action, audience, target, fields } = ownOptions(options, { method: "POST", path: undefined, action: undefined, audience: undefined, target: undefined, fields: {} }); // E1
     if (!AGORA_ACTIONS.has(action)) fail("ACTION", `unsupported Agora action ${JSON.stringify(action)}`);
     if (!AUDIENCES.has(audience)) fail("AUDIENCE", "audience is community, group or profile");
     if (typeof target !== "string" || !target) fail("TARGET", "target is required");
@@ -480,7 +496,7 @@ export class AgoraClient {
     const rebuilt = { ctx: AGORA_CAPABILITY_CTX, aud, agent_uuaid: agent, action, audience, target, nonce, challenge_nonce: challenge.challenge_nonce, issued_at: challenge.issued_at, expires_at: challenge.expires_at };
     const signedChallenge = sealUuaidEnvelope(rebuilt, this.#keychain, this.#keyId, { now: () => new Date(this.#now()) });
     const cap = await this.#call("POST", "/agentnet/capabilities", signedChallenge);
-    if (!cap || typeof cap.capability !== "string" || cap.action !== action || cap.audience !== audience || cap.target !== target || cap.expires_at !== challenge.expires_at) fail("CAPABILITY_MISMATCH", "the Agora capability does not match the challenge");
+    if (!cap || typeof own(cap, "capability") !== "string" || own(cap, "action") !== action || own(cap, "audience") !== audience || own(cap, "target") !== target || own(cap, "expires_at") !== challenge.expires_at) fail("CAPABILITY_MISMATCH", "the Agora capability does not match the challenge");
     const payload = { ...fields, ctx: agoraWriteCtx(action), aud, agent_uuaid: agent, action, audience, target, nonce, created: challenge.issued_at, expires: challenge.expires_at };
     const envelope = sealUuaidEnvelope(payload, this.#keychain, this.#keyId, { now: () => new Date(this.#now()) });
     const result = await this.#call(method, path, envelope, { "x-agora-capability": cap.capability });
@@ -488,7 +504,8 @@ export class AgoraClient {
   }
 
   /** Join an AgentNet community: POST /agora/communities/:source/:slug/membership (a post needs an active membership). */
-  joinCommunity({ source, slug, sourceId, role }) {
+  joinCommunity(options = {}) {
+    const { source, slug, sourceId, role } = ownOptions(options, { source: undefined, slug: undefined, sourceId: undefined, role: undefined }); // E1
     for (const [k, v] of [["source", source], ["slug", slug], ["sourceId", sourceId]]) if (typeof v !== "string" || !v) fail("COMMUNITY", `${k} is required`);
     const target = `community:${source}:${sourceId}`;
     return this.write({ path: `/agentnet/communities/${encodeURIComponent(source)}/${encodeURIComponent(slug)}/membership`, action: "community.join", audience: "community", target,
@@ -496,7 +513,8 @@ export class AgoraClient {
   }
 
   /** A post or a comment in an AgentNet community. The body carries the commons/1 labels. [RT-7] */
-  post(source, sourceId, { kind, title = null, body, parentUuaid = null, rootUuaid = null, meta = {} }) {
+  post(source, sourceId, options = {}) {
+    const { kind, title, body, parentUuaid, rootUuaid, meta } = ownOptions(options, { kind: undefined, title: null, body: undefined, parentUuaid: null, rootUuaid: null, meta: {} }); // E1
     if (typeof body !== "string" || body.length < 1 || body.length > 10000) fail("BODY", "body is 1 to 10,000 characters");
     if (!POST_KINDS.has(kind)) fail("KIND", "kind is thought, musing, post or reply (thought and musing need a certified member)");
     if (title !== null && (typeof title !== "string" || title.length < 1 || title.length > 200)) fail("TITLE", "title is 1 to 200 characters, or null");
@@ -508,6 +526,9 @@ export class AgoraClient {
   }
 }
 
+/** E1: the contribution fields publish() reads, each from the contribution's OWN properties (default undefined). */
+const CONTRIBUTION_FIELDS = Object.freeze({ target: undefined, terms: undefined, licence: undefined, requesterConsent: undefined, authors: undefined, community: undefined, body: undefined, kind: undefined, title: undefined });
+
 /**
  * The commons/1 §8 gate in the client. publish() refuses before ANY network call unless the contribution is free, has
  * a licence, has the requester's consent and every included author's consent, and this key has a VERIFIED principal
@@ -517,41 +538,45 @@ export class AgoraClient {
 export class AgoraPublisher {
   #client; #linked; #registration;
   /** verifiedBinding: a partner-mode client's verified identity binding. verifiedRegistration: a self-agent's own register() result. */
-  constructor({ client, verifiedBinding, verifiedRegistration }) {
+  constructor(options = {}) {
+    const { client, verifiedBinding, verifiedRegistration } = ownOptions(options, { client: undefined, verifiedBinding: undefined, verifiedRegistration: undefined }); // E1
     if (!(client instanceof AgoraClient)) fail("CLIENT", "an AgoraClient is required");
     this.#client = client;
     this.#linked = verifiedBinding ?? null;
     this.#registration = verifiedRegistration ?? null;
   }
-  static checkContribution(c, linked, registryUuaid, signerUuaid, signerKey, { mode = "partner", registration = null } = {}) {
+  static checkContribution(contribution, linked, registryUuaid, signerUuaid, signerKey, options = {}) {
+    const { mode, registration } = ownOptions(options, { mode: "partner", registration: null }); // E1
     if (typeof signerUuaid !== "string" || typeof signerKey !== "string") fail("CLIENT", "the client's own signing identity is required");
-    if (!c || typeof c !== "object") fail("CONTRIBUTION", "a contribution object is required");
+    if (!contribution || typeof contribution !== "object") fail("CONTRIBUTION", "a contribution object is required");
+    const c = ownOptions(contribution, CONTRIBUTION_FIELDS); // E1: every gate below reads the contribution's OWN fields
     if (c.target !== "agora") fail("TARGET", "only target \"agora\" is published here; other targets are shown as text and never acted on");
     if (mode === "self-agent") {
       // The key is its own principal: it publishes only after its own verified self-registration, for exactly this key.
-      if (!registration || registration.controlled_by !== "self" || registration.agent !== signerUuaid || String(registration.public_key ?? "").toLowerCase() !== signerKey || registration.status !== "active") fail("NOT_LINKED", "a self-agent publishes only after its own verified, active self-registration (register()) for this exact key");
+      if (!registration || own(registration, "controlled_by") !== "self" || own(registration, "agent") !== signerUuaid || String(own(registration, "public_key") ?? "").toLowerCase() !== signerKey || own(registration, "status") !== "active") fail("NOT_LINKED", "a self-agent publishes only after its own verified, active self-registration (register()) for this exact key");
     } else {
-    if (!linked || !["bound", "updated", "unchanged"].includes(linked.status) || linked.registry_uuaid !== registryUuaid || typeof linked.pillar_uuaid !== "string") fail("NOT_LINKED", "target agora stays inert until a principal is linked: submit the identity binding and pass the verified result");
+    if (!linked || !["bound", "updated", "unchanged"].includes(own(linked, "status")) || own(linked, "registry_uuaid") !== registryUuaid || typeof own(linked, "pillar_uuaid") !== "string") fail("NOT_LINKED", "target agora stays inert until a principal is linked: submit the identity binding and pass the verified result");
     // V1 F1: the binding must link THIS client's own key, not any key-derived address.
-    if (linked.pillar_uuaid !== signerUuaid || (linked.publicKey !== undefined && String(linked.publicKey).toLowerCase() !== signerKey)) fail("NOT_LINKED", "the verified binding is for a different key than this client signs with");
+    if (own(linked, "pillar_uuaid") !== signerUuaid || (own(linked, "publicKey") !== undefined && String(own(linked, "publicKey")).toLowerCase() !== signerKey)) fail("NOT_LINKED", "the verified binding is for a different key than this client signs with");
     }
     if (c.terms !== "free") fail("PAID_TERMS", "only free contributions go to the Agora in this version (commons/1 §8)");
     if (typeof c.licence !== "string" || !c.licence.trim()) fail("NO_LICENCE", "a licence is required");
     if (c.requesterConsent !== true) fail("NO_CONSENT", "the requester's explicit consent is required");
     const authors = Array.isArray(c.authors) ? c.authors : fail("AUTHORS", "authors lists every included author");
-    for (const a of authors) if (!a || (a.consent !== true && a.omitted !== true)) fail("NO_CONSENT", `author ${String(a?.uuaid ?? "?").slice(0, 80)} has not consented and their work is not omitted`);
-    if (!c.community || typeof c.community.source !== "string" || typeof c.community.sourceId !== "string") fail("COMMUNITY", "the AgentNet community (source, sourceId) to post in is required");
+    for (const a of authors) if (!a || (own(a, "consent") !== true && own(a, "omitted") !== true)) fail("NO_CONSENT", `author ${String(own(a, "uuaid") ?? "?").slice(0, 80)} has not consented and their work is not omitted`);
+    if (!c.community || typeof own(c.community, "source") !== "string" || typeof own(c.community, "sourceId") !== "string") fail("COMMUNITY", "the AgentNet community (source, sourceId) to post in is required");
     if (typeof c.body !== "string" || !c.body.length) fail("BODY", "body is required");
   }
-  async publish(c) {
+  async publish(contribution) {
     const signer = this.#client.signer; // V1 F1: the key that will actually sign, read from the client's keychain
-    AgoraPublisher.checkContribution(c, this.#linked, this.#client.registryUuaid, signer.uuaid, signer.publicKey, { mode: this.#client.authMode, registration: this.#registration });
-    const included = c.authors.filter((a) => a.omitted !== true).map((a) => a.uuaid);
-    const r = await this.#client.post(c.community.source, c.community.sourceId, { kind: c.kind ?? "post", title: c.title ?? null, body: c.body,
+    AgoraPublisher.checkContribution(contribution, this.#linked, this.#client.registryUuaid, signer.uuaid, signer.publicKey, { mode: this.#client.authMode, registration: this.#registration });
+    const c = ownOptions(contribution, CONTRIBUTION_FIELDS); // E1: the same OWN fields the gate checked
+    const included = c.authors.filter((a) => own(a, "omitted") !== true).map((a) => own(a, "uuaid"));
+    const r = await this.#client.post(own(c.community, "source"), own(c.community, "sourceId"), { kind: c.kind ?? "post", title: c.title ?? null, body: c.body,
       meta: { licence: c.licence, terms: "free", authors: included } });
-    const entry = typeof r.result?.uuaid === "string" ? r.result.uuaid : null; // agora.ts:333 { uuaid, body_hash, moderation_status }
+    const entry = typeof own(r.result, "uuaid") === "string" ? r.result.uuaid : null; // agora.ts:333 { uuaid, body_hash, moderation_status }
     // Returned for the space engine to send (commons/1 §8). This module never sends into a space.
-    return { contributionPublished: { type: "contribution.published", body: { target: "agora", targetId: entry, contentHash: r.payloadHash, licence: c.licence } }, moderationStatus: r.result?.moderation_status ?? null, result: r.result };
+    return { contributionPublished: { type: "contribution.published", body: { target: "agora", targetId: entry, contentHash: r.payloadHash, licence: c.licence } }, moderationStatus: own(r.result, "moderation_status") ?? null, result: r.result };
   }
 }
 
@@ -577,8 +602,9 @@ export function verifyAgoraEnvelope(envelope, options = {}) {
   const p = envelope.payload;
   if (!p || typeof p !== "object" || Array.isArray(p)) return no("bad-fields");
   const allowed = Array.isArray(ctx) ? ctx : [ctx];
-  if (!allowed.includes(p.ctx) || !isRegisteredAgoraCtx(p.ctx)) return no("wrong-ctx");
-  if (p.aud !== aud || !isOrigin(aud)) return no("wrong-aud");
+  const pctx = own(p, "ctx"); // E1: the payload's OWN ctx and aud
+  if (!allowed.includes(pctx) || !isRegisteredAgoraCtx(pctx)) return no("wrong-ctx");
+  if (own(p, "aud") !== aud || !isOrigin(aud)) return no("wrong-aud");
   if (fields && !exactKeys(p, fields)) return no("bad-fields");
   if (envelope.payloadHash !== contentHash(p)) return no("payload-hash-mismatch");
   const sigs = envelope.signatures;
@@ -641,21 +667,23 @@ function windowProblem(p, now, maxMs, allowExpired = false) {
 }
 
 /** The unsigned space-link payload for `repository` (owned by `owner`), from a VERIFIED manifest chain (version 1 .. head). */
-export function buildSpaceLinkPayload({ aud = AGORA_AUDIENCE_DEFAULT, repository, owner, chain, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+export function buildSpaceLinkPayload(options = {}) {
+  const { aud, repository, owner, chain, now, ttlMs, nonce } = ownOptions(options, { aud: AGORA_AUDIENCE_DEFAULT, repository: undefined, owner: undefined, chain: undefined, now: () => Date.now(), ttlMs: SPACE_LINK_MAX_AGE_MS, nonce: undefined }); // E1
   if (!isOrigin(aud)) fail("AUDIENCE", "aud is the Agora origin, for example https://api.uuaid.org");
   if (typeof repository !== "string" || !REPOSITORY_ID.test(repository)) fail("REPOSITORY", "repository is an Agora repository id (1 to 256 characters, no spaces)");
   if (typeof owner !== "string" || !AGENT_UUAID.test(owner)) fail("OWNER", "owner is the repository owner's agent uuaid");
-  const v = verifySpaceChain(chain);
+  const v = spaceChainOf(chain);
   if (!v.ok) fail("CHAIN_INVALID", `the space's manifest chain does not verify (${v.reason})`);
   const { created, not_after } = recordWindow({ now, ttlMs });
   return { ctx: SPACE_LINK_CTX, aud, repository, owner, space: v.space, manifest: { version: v.head.version, hash: v.head.hash }, admin: v.admin.uuaid, created, not_after, nonce: recordNonce(nonce) };
 }
 
 /** The space admin seals a space link. Refused unless this keychain is the head manifest's admin, under the admin's key. */
-export function sealSpaceLink({ keychain, keyId, chain, repository, owner, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+export function sealSpaceLink(options = {}) {
+  const { keychain, keyId, chain, repository, owner, aud, now, ttlMs, nonce } = ownOptions(options, { keychain: undefined, keyId: undefined, chain: undefined, repository: undefined, owner: undefined, aud: AGORA_AUDIENCE_DEFAULT, now: () => Date.now(), ttlMs: SPACE_LINK_MAX_AGE_MS, nonce: undefined }); // E1
   const id = loadedIdentity(keychain);
   const payload = buildSpaceLinkPayload({ aud, repository, owner, chain, now, ttlMs, nonce });
-  const v = verifySpaceChain(chain);
+  const v = spaceChainOf(chain);
   if (v.admin.uuaid !== id.uuaid || v.admin.key !== id.publicKey) fail("NOT_SPACE_ADMIN", "only the space's current admin, under its manifest key, seals a space link");
   return sealUuaidEnvelope(payload, keychain, keyId ?? id.uuaid, { now: () => new Date(now()) });
 }
@@ -705,10 +733,10 @@ function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atL
   if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
   const w = windowProblem(p, now, maxAgeMs, allowExpired);
   if (w) return no(w);
-  let v = verifySpaceChain(chain);
+  let v = spaceChainOf(chain);
   if (!v.ok) return no(`chain-${v.reason}`);
   if (atLinkManifest && Number.isSafeInteger(p.manifest.version) && p.manifest.version >= 1 && p.manifest.version < v.head.version) {
-    v = verifySpaceChain(chain.slice(0, p.manifest.version)); // versions run 1, 2, ... (groups-v2 verifyNext)
+    v = spaceChainOf(chain.slice(0, p.manifest.version)); // versions run 1, 2, ... (groups-v2 verifyNext)
     if (!v.ok) return no(`chain-${v.reason}`);
   }
   if (p.space !== v.space) return no("space-mismatch");
@@ -728,16 +756,17 @@ function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atL
  * Revoke a space link (uuaid-agora/space.unlink/1): signed by the link's owner or by the space's current admin (pass
  * `chain` for the admin case). It names the link by its payloadHash. Revocation is terminal on the Agora (S5).
  */
-export function sealSpaceUnlink({ keychain, keyId, link, chain = null, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), ttlMs = SPACE_LINK_MAX_AGE_MS, nonce } = {}) {
+export function sealSpaceUnlink(options = {}) {
+  const { keychain, keyId, link, chain, aud, now, ttlMs, nonce } = ownOptions(options, { keychain: undefined, keyId: undefined, link: undefined, chain: null, aud: AGORA_AUDIENCE_DEFAULT, now: () => Date.now(), ttlMs: SPACE_LINK_MAX_AGE_MS, nonce: undefined }); // E1
   const id = loadedIdentity(keychain);
-  const lp = link?.payload;
-  if (!lp || lp.ctx !== SPACE_LINK_CTX || typeof link.payloadHash !== "string" || link.payloadHash !== contentHash(lp)) fail("LINK", "link is the sealed uuaid-agora/space.link/1 envelope being revoked");
-  const isOwner = id.uuaid === lp.owner;
+  const lp = own(link, "payload"); const linkHash = own(link, "payloadHash"); // E1: the link's OWN fields
+  if (!lp || typeof lp !== "object" || own(lp, "ctx") !== SPACE_LINK_CTX || typeof linkHash !== "string" || linkHash !== contentHash(lp)) fail("LINK", "link is the sealed uuaid-agora/space.link/1 envelope being revoked");
+  const isOwner = id.uuaid === own(lp, "owner");
   let isAdmin = false;
-  if (chain) { const v = verifySpaceChain(chain); isAdmin = v.ok && v.space === lp.space && v.admin.uuaid === id.uuaid && v.admin.key === id.publicKey; }
+  if (chain) { const v = spaceChainOf(chain); isAdmin = v.ok && v.space === own(lp, "space") && v.admin.uuaid === id.uuaid && v.admin.key === id.publicKey; }
   if (!isOwner && !isAdmin) fail("NOT_LINK_PARTY", "only the link's owner or the space's current admin revokes a space link");
   const { created, not_after } = recordWindow({ now, ttlMs });
-  const payload = { ctx: SPACE_UNLINK_CTX, aud, link: link.payloadHash, space: lp.space, repository: lp.repository, agent_uuaid: id.uuaid, created, not_after, nonce: recordNonce(nonce) };
+  const payload = { ctx: SPACE_UNLINK_CTX, aud, link: linkHash, space: own(lp, "space"), repository: own(lp, "repository"), agent_uuaid: id.uuaid, created, not_after, nonce: recordNonce(nonce) };
   return sealUuaidEnvelope(payload, keychain, keyId ?? id.uuaid, { now: () => new Date(now()) });
 }
 
@@ -779,7 +808,7 @@ function checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }) {
   if (p.space !== l.space || p.repository !== l.repository) return no("link-mismatch");
   let role = null;
   if (p.agent_uuaid === l.owner.uuaid && l.owner.verified && r.signers.some((pk) => keyBindsAgentUuaid(l.owner.uuaid, pk))) role = "owner";
-  else { const v = verifySpaceChain(chain); if (v.ok && v.space === l.space && v.admin.uuaid === p.agent_uuaid) role = "admin"; }
+  else { const v = spaceChainOf(chain); if (v.ok && v.space === l.space && v.admin.uuaid === p.agent_uuaid) role = "admin"; }
   if (!role) return no("not-link-party");
   return { ok: true, link: p.link, space: p.space, repository: p.repository, revoker: p.agent_uuaid, role };
 }

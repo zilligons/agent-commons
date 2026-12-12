@@ -9,6 +9,8 @@ import { createHash, verify, createPublicKey } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import { Keychain } from "../src/pillar.mjs";
 import { jcs } from "../src/pillar.mjs";
 import {
@@ -858,4 +860,100 @@ test("RT-S3: a % that does not start a two-hex-digit escape is refused before an
   await c.joinCommunity({ source: "agentnet", slug: "%zz", sourceId: "2" });
   assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
     ["/agentnet/communities/agentnet/50%25/membership", "/agentnet/communities/agentnet/%25zz/membership"], "RT-S3-encoded-percent-sends");
+});
+
+// ---- Lead E1/E2 (e4121bf): no option and no environment value the Agora module reads comes from Object.prototype ----
+
+// An async version of withPolluted (RT-S2): set keys on Object.prototype, run fn, always restore.
+async function withPollutedAsync(props, fn) {
+  const keys = Object.keys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${k} is clean before the test`);
+  try { for (const k of keys) Object.prototype[k] = props[k]; return await fn(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}
+// Block node:https for the duration of fn: a client that falls back to its https default origin is recorded, never sent.
+async function withHttpsBlocked(fn) {
+  const https = createRequire(import.meta.url)("node:https"); const real = https.request; const blocked = [];
+  https.request = (url) => { blocked.push(String(url)); const r = new PassThrough(); r.setTimeout = () => r; process.nextTick(() => r.emit("error", Object.assign(new Error("blocked by RT-E1"), { code: "TEST_BLOCKED" }))); return r; };
+  syncBuiltinESMExports();
+  try { return await fn(blocked); } finally { https.request = real; syncBuiltinESMExports(); }
+}
+
+test("RT-E1: an option the Agora module reads (url, a verified binding, consent, write fields, a payload's ctx) never comes from Object.prototype", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  // The Lead's case: a client built WITHOUT url, while Object.prototype.url names a loopback server.
+  await withHttpsBlocked(async (blocked) => {
+    await withPollutedAsync({ url: stub.url }, async () => {
+      const c = new AgoraClient({ keychain: k, keyId: "ac-k1", registryUuaid: REG, env: ON });
+      await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("NETWORK"), "RT-E1-polluted-url-gets-no-request");
+    });
+    assert.equal(stub.seen.length, 0, "RT-E1-polluted-url-gets-no-request");
+    assert.ok(blocked.length === 1 && blocked[0].startsWith("https://api.uuaid.org/"), "RT-E1-default-origin-used (recorded by the test, never sent)");
+  });
+  // AgoraPublisher built WITHOUT verifiedBinding, while Object.prototype.verifiedBinding looks valid: still NOT_LINKED.
+  const ok = { target: "agora", terms: "free", licence: "CC-BY-4.0", requesterConsent: true, authors: [{ uuaid: "a", consent: true }], community: { source: "agentnet", sourceId: "1" }, body: "hi" };
+  const fakeBinding = { status: "bound", registry_uuaid: REG, pillar_uuaid: k._identity.uuaid };
+  await withPollutedAsync({ verifiedBinding: fakeBinding }, () => assert.rejects(new AgoraPublisher({ client: client(k, stub.url) }).publish(ok), code("NOT_LINKED"), "RT-E1-publisher-binding-not-inherited"));
+  // A contribution WITHOUT its own requesterConsent, while Object.prototype.requesterConsent is true: still NO_CONSENT.
+  const { requesterConsent: _rc, ...noConsent } = ok;
+  await withPollutedAsync({ requesterConsent: true }, () => assert.rejects(new AgoraPublisher({ client: client(k, stub.url), verifiedBinding: fakeBinding }).publish(noConsent), code("NO_CONSENT"), "RT-E1-contribution-consent-not-inherited"));
+  assert.equal(stub.seen.length, 0, "RT-E1-no-request-sent");
+  // write() WITHOUT fields, while Object.prototype.fields carries an extra field: the signed write carries none of it.
+  await withPollutedAsync({ fields: { injected: "x" } }, () => client(k, stub.url).write({ path: "/agentnet/entries", action: "community.post", audience: "community", target: "community:a:1" }));
+  const written = JSON.parse(stub.seen.at(-1).body).payload;
+  assert.equal(Object.hasOwn(written, "injected"), false, "RT-E1-write-fields-not-inherited");
+  // sealUuaidEnvelope of a payload WITHOUT its own ctx and aud, while Object.prototype has both: refused, nothing signed.
+  const spy = spyOn(k);
+  withPolluted({ ctx: AGORA_CTX.REPOSITORY_STAR, aud: "https://api.uuaid.org" }, () => assert.throws(() => sealUuaidEnvelope({ any: "json" }, spy, "k"), code("DOMAIN_SEPARATION"), "RT-E1-payload-ctx-not-inherited"));
+  assert.equal(spy.signed, 0, "RT-E1-payload-ctx-not-inherited");
+  // buildIdentityBinding WITHOUT aud, while Object.prototype.aud names another origin: the binding is for the default origin.
+  withPolluted({ aud: "https://evil.example" }, () => assert.equal(buildIdentityBinding({ registryUuaid: REG, keychain: k }).binding.aud, "https://api.uuaid.org", "RT-E1-binding-aud-not-inherited"));
+});
+
+test("RT-E2: AGENT_COMMONS_OFFLINE and the partner key are read only from the environment object's own properties", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  // Object.prototype.AGENT_COMMONS_OFFLINE = "0" with an env that does not set it: still OFFLINE, 0 requests.
+  await withPollutedAsync({ AGENT_COMMONS_OFFLINE: "0" }, async () => {
+    assert.equal(agoraEgressAllowed({}), false, "RT-E2-offline-not-inherited");
+    if (!Object.hasOwn(process.env, "AGENT_COMMONS_OFFLINE")) assert.equal(agoraEgressAllowed(), false, "RT-E2-offline-not-inherited (process.env)");
+    const c = new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { UUAID_PARTNER_KEY: PARTNER } });
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("OFFLINE"), "RT-E2-offline-not-inherited");
+  });
+  // Object.prototype.UUAID_PARTNER_KEY with an env that does not set it: NO_PARTNER_KEY at construction, nothing sent.
+  await withPollutedAsync({ UUAID_PARTNER_KEY: "pk_attacker_" + "z".repeat(24) }, () => {
+    assert.throws(() => new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { AGENT_COMMONS_OFFLINE: "0" } }), code("NO_PARTNER_KEY"), "RT-E2-partner-key-not-inherited");
+  });
+  assert.equal(stub.seen.length, 0, "RT-E2-no-request-sent");
+  // Positive control: the same values as the env's own properties still work.
+  await client(k, stub.url).joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-E2-own-env-still-works");
+  // RedTeam C2: a client built WITHOUT env, while Object.prototype.env is the attacker's (egress on, the attacker's
+  // key). The client must use the real process environment, never the polluted object: the attacker's key is never sent.
+  const ATTACKER = "pk_attacker_" + "z".repeat(24);
+  await withPollutedAsync({ env: { AGENT_COMMONS_OFFLINE: "0", UUAID_PARTNER_KEY: ATTACKER } }, async () => {
+    try { await new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG }).joinCommunity({ source: "agentnet", slug: "s", sourceId: "2" }); } catch { /* refused: fine */ }
+  });
+  assert.equal(stub.seen.filter((x) => String(x.auth).includes(ATTACKER)).length, 0, "RT-E2-env-not-inherited");
+  // RedTeam C5: a client built WITHOUT partnerKeyEnv, while Object.prototype.partnerKeyEnv names another variable in the
+  // same environment. The client must read the default UUAID_PARTNER_KEY: the other variable's value is never sent.
+  const OTHER = "other_secret_" + "q".repeat(24);
+  const before = stub.seen.length;
+  await withPollutedAsync({ partnerKeyEnv: "OTHER_SERVICE_TOKEN" }, async () => {
+    try { await new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { ...ON, OTHER_SERVICE_TOKEN: OTHER } }).joinCommunity({ source: "agentnet", slug: "s", sourceId: "3" }); } catch { /* checked below */ }
+  });
+  const sent = stub.seen.slice(before);
+  assert.equal(sent.filter((x) => String(x.auth).includes(OTHER)).length, 0, "RT-E2-partnerKeyEnv-not-inherited");
+  assert.equal(sent.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-E2-partnerKeyEnv-not-inherited");
+});
+
+test("RT-E4: the space-chain length cap the Agora relies on never comes from Object.prototype", () => {
+  const { owner, chain, both } = linked();
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  // A polluted maxVersions of 0 (or 1) would refuse every real chain; Infinity would lift the cap. Neither may apply.
+  for (const maxVersions of [0, 1]) withPolluted({ maxVersions }, () => {
+    assert.equal(verifySpaceLink(both, { chain, now: at }).ok, true, `RT-E4-chain-cap-not-inherited verifySpaceLink maxVersions=${maxVersions}`);
+    assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: at }).ok, true, `RT-E4-chain-cap-not-inherited verifySpaceUnlink maxVersions=${maxVersions}`);
+    assert.doesNotThrow(() => buildSpaceLinkPayload({ repository: REPO, owner: owner._identity.uuaid, chain, now: at }), `RT-E4-chain-cap-not-inherited buildSpaceLinkPayload maxVersions=${maxVersions}`);
+  });
+  assert.equal(Object.hasOwn(Object.prototype, "maxVersions"), false);
 });

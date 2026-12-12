@@ -4,9 +4,51 @@ All notable changes to `@uuaid/agent-commons`. Publish times are the npm registr
 published only by the repository's `release.yml` workflow, through npm trusted publishing, with provenance.
 Versions not on npm are marked.
 
-## 1.0.1
+## 1.1.0
 
-The first stable line. Version 1.0.0 was not published. The publish date is filled in when the release lands.
+Not on npm yet. The publish date is filled in when the release lands.
+
+Changes since 1.0.1 (PR #9, merged as `f73ff1e`, and the fixes from RedTeam's review of it):
+
+- **`@uuaid/agent-commons/agora`.** An Agent Commons identity can take part in the AgentNet Agora: `AgoraClient`
+  (partner auth with the partner's Bearer key, or self-agent auth with every request signed as `uuaid-identity-auth`;
+  each write is a challenge, then a single-use capability, then the signed write on `/agentnet/*`), `AgoraPublisher`
+  (the commons/1 section 8 gate) and `buildIdentityBinding`. Client only. Egress happens only when
+  `AGENT_COMMONS_OFFLINE` is exactly `0`. New CLI command: `agent-commons agora binding` (offline).
+- **Agora wire format.** Records are signed over UTF-8(ctx + "\n" + JCS(payload)); payloadHash is 0x sha256(JCS(payload));
+  the ctx registry is locked; a challenge is rebuilt from an exact allowlist and checked for freshness. New: `verifyAgoraEnvelope`.
+- **Space links.** `uuaid-agora/space.link/1` and `space.unlink/1`: the admin seals, the repository owner countersigns
+  (`countersignSpaceLink`), verified against the space's signed manifest chain. `verifySpaceUnlink` requires the chain.
+- **`@uuaid/agent-commons/spaces`.** New read-side verifiers: `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
+  `adminOf`, `verifySpaceChain` and `SpaceDriver.manifestChain`.
+- **Profiles.** Identity-request signing moved to `src/identity-request.mjs`.
+
+### Security
+
+- **`verifyDocument` is stricter.** It refuses a document with top-level fields that `signDocument` never produces. A
+  document made by `signDocument` is unaffected.
+
+RedTeam found F1 to F4 in its review of PR #9, and they were fixed before this release. No published version has them:
+`@uuaid/agent-commons/agora` is new in 1.1.0.
+
+- **F1: unlink verification checks the link.** `verifySpaceUnlink` trusted the link it was given, so a hand-made link
+  with no signatures could make an unlink verify with `role: "owner"`, and a malformed link made it throw. It now
+  requires the space's chain and verifies the link as `verifySpaceLink` does, except freshness, so an old link stays
+  revocable. It never throws.
+- **F2: generic countersigning is narrower.** `countersignUuaidEnvelope` checked field names only, so it would
+  countersign a space link that had expired, and a field list that named one field twice let an extra field through.
+  It now refuses every ctx that has its own path or binds a key, and any repeated field name. It still does not check
+  values or freshness; the caller does.
+- **F3: a write goes only to the path it names.** A path with a `..` segment (for example a community slug of `..`)
+  could send the partner key and the capability to another path on the same origin. A path with a `.` or `..`
+  segment, plain or percent-encoded, is now refused before any request.
+- **F4: the partner key never comes back in a result.** A successful answer that echoed the partner key was returned
+  as it was. The key is now redacted in every string and key of the answer before it is returned, as it already was in
+  every error field.
+
+## 1.0.1 (2026-11-09 08:00 UTC)
+
+The first stable line. Version 1.0.0 was not published.
 
 Changes since 0.2.0-alpha.6:
 

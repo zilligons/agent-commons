@@ -497,8 +497,10 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   than `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
-  `write` refuses (`PATH`) a path with a `.` or `..` segment, plain or percent-encoded, or one the URL parser would
-  change, before any request.
+  `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
+  a segment that decodes (up to three times) to `.` or `..`, or to anything with `/` or `\`; a segment with `;` in
+  any form (as in `..;`); a malformed escape, or one still encoded after three decodes; and a path the URL parser
+  would change. An ordinary escape, such as `%20` for a space, is sent as written.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
 - `assertPlainJson` refuses sparse arrays and arrays with extra properties (JCS and JSON disagree on holes).
@@ -510,9 +512,11 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.
 - `verifySpaceUnlink` never throws, and needs the space's manifest `chain` (no chain gives `chain-required`). It
   verifies the link the unlink names as `verifySpaceLink` does (fields, ctx, aud, the admin's signature against the
-  chain, a key-derived owner's signature) except freshness, so an old link stays revocable; the link is checked
-  against the chain as it was at the manifest version it names. A link that fails gives `link-<reason>`. `role` is
-  `owner` only when the revoker is that verified link's owner, and `admin` when the revoker is the chain's current
-  admin.
+  chain, a key-derived owner's signature) except expiry, so an old link stays revocable; a link dated in the future
+  is refused (`link-issued-in-future`). The link is checked against the chain as it was at the manifest version it
+  names. A link that fails gives `link-<reason>`. `role` is `owner` only when the revoker is that verified link's
+  owner, and `admin` when the revoker is the chain's current admin. `ok: true` proves that the unlink is well formed
+  and signed by a party to the link it names. It does not prove that the link was ever registered (a former admin can
+  still sign a backdated link at a version where it was admin): act only on `result.link`, against links you hold.
 - `AgoraPublisher.publish` refuses with `NOT_LINKED`, `PAID_TERMS`, `NO_LICENCE`, `NO_CONSENT`, `AUTHORS`, `TARGET`,
   `COMMUNITY` or `BODY` before any request, and returns `{ contributionPublished, moderationStatus, result }`.

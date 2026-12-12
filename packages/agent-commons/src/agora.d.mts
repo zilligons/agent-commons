@@ -226,8 +226,10 @@ export declare function countersignSpaceLink(options: { envelope: UuaidEnvelope<
 /** Revoke a link: by its owner, or by the space's current admin (pass chain). */
 export declare function sealSpaceUnlink(options: { keychain: AgoraKeychain; keyId?: string; link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; ttlMs?: number; nonce?: string }): UuaidEnvelope<SpaceUnlinkPayload>;
 /**
- * Never throws. F1: `chain` is required; the link is verified as verifySpaceLink does, except freshness (an old link
- * stays revocable), against the chain as it was at the link's manifest version. A failing link gives "link-<reason>".
+ * Never throws. F1: `chain` is required; the link is verified as verifySpaceLink does, except expiry (an old link stays
+ * revocable; R1: one dated in the future is refused), against the chain as it was at the link's manifest version. A
+ * failing link gives "link-<reason>". R1: ok: true proves the unlink is well formed and signed by a party to the link it
+ * names. It does NOT prove that link was ever registered; act only on `result.link`, against links you hold.
  */
 export declare function verifySpaceUnlink(envelope: unknown, options: { link: UuaidEnvelope<SpaceLinkPayload>; chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }):
   | { ok: true; link: string; space: string; repository: string; revoker: string; role: "owner" | "admin" }

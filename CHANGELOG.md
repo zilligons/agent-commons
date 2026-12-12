@@ -33,15 +33,18 @@ RedTeam found F1 to F4 in its review of PR #9, and they were fixed before this r
 
 - **F1: unlink verification checks the link.** `verifySpaceUnlink` trusted the link it was given, so a hand-made link
   with no signatures could make an unlink verify with `role: "owner"`, and a malformed link made it throw. It now
-  requires the space's chain and verifies the link as `verifySpaceLink` does, except freshness, so an old link stays
-  revocable. It never throws.
+  requires the space's chain and verifies the link as `verifySpaceLink` does, at the link's manifest version, except
+  expiry, so an old link stays revocable. A link dated in the future is refused. It never throws. `ok: true` does not
+  prove that the link was ever registered: act only on `result.link`, against links you hold.
 - **F2: generic countersigning is narrower.** `countersignUuaidEnvelope` checked field names only, so it would
   countersign a space link that had expired, and a field list that named one field twice let an extra field through.
   It now refuses every ctx that has its own path or binds a key, and any repeated field name. It still does not check
   values or freshness; the caller does.
 - **F3: a write goes only to the path it names.** A path with a `..` segment (for example a community slug of `..`)
   could send the partner key and the capability to another path on the same origin. A path with a `.` or `..`
-  segment, plain or percent-encoded, is now refused before any request.
+  segment, plain or percent-encoded, is now refused before any request. So are the forms a proxy might decode before
+  it routes: a segment that decodes (up to three times) to `.` or `..` or to anything with `/` or `\`, any `;` (as in
+  `..;`), and a malformed or too-deep escape.
 - **F4: the partner key never comes back in a result.** A successful answer that echoed the partner key was returned
   as it was. The key is now redacted in every string and key of the answer before it is returned, as it already was in
   every error field.

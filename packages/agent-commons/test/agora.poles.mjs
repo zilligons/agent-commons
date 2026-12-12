@@ -92,7 +92,7 @@ const mutations = [
   ["RT-F1-unlink-may-throw", "RT-F1:", "RT-F1-never-throws",
     (t) => replace(t, 'try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }', "return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs });"), AGORA],
   ["RT-F1-old-link-must-be-fresh", "RT-F1:", "RT-F1-old-link-revocable",
-    (t) => replace(t, "now: NO_CLOCK, maxAgeMs: SPACE_LINK_MAX_AGE_MS", "now, maxAgeMs: SPACE_LINK_MAX_AGE_MS"), AGORA],
+    (t) => replace(t, "atLinkManifest: true, allowExpired: true", "atLinkManifest: true, allowExpired: false"), AGORA],
   ["RT-F1-old-link-checked-at-head", "RT-F1:", "RT-F1-old-link-revocable-after-space-changed",
     (t) => replace(t, "requireOwner: true, atLinkManifest: true", "requireOwner: true, atLinkManifest: false"), AGORA],
   ["RT-F2-own-path-ctx-countersigned", "RT-F2:", "RT-F2-stale-space-link-refused",
@@ -105,6 +105,23 @@ const mutations = [
     (t) => replace(t, "return key === null ? json : redactJsonSecret(json, key);", "return json;"), AGORA],
   ["RT-F4-2xx-key-names-not-redacted", "RT-F4:", "RT-F4-key-never-returned",
     (t) => replace(t, "Array.isArray(to) ? k : fix(k)", "k"), AGORA],
+  // RedTeam review of 1e769eb (R1, R2): each new guard must also be load-bearing
+  ["RT-R1-link-future-not-checked", "RT-R1:", "RT-R1-future-link-refused",
+    (t) => replace(t, 'if (c > t + FUTURE_SKEW_MS) return "issued-in-future";', 'if (c > t + FUTURE_SKEW_MS && !allowExpired) return "issued-in-future";'), AGORA],
+  ["RT-R2-segment-check-skipped", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'if (problem) fail("PATH"', 'if (false) fail("PATH"'), AGORA],
+  ["RT-R2-encoded-separator-sent", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'if (s.includes("/") || s.includes("\\\\")) return', "if (false) return"), AGORA],
+  ["RT-R2-semicolon-sent", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'if (s.includes(";")) return', "if (false) return"), AGORA],
+  ["RT-R2-dot-checked-before-decoding-only", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'if (s === "." || s === "..") return "a . or .. segment";', 'if (round === 0 && (s === "." || s === "..")) return "a . or .. segment";'), AGORA],
+  ["RT-R2-decoded-once", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";', "if (round === 1) return null;"), AGORA],
+  ["RT-R2-still-encoded-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
+  ["RT-R2-bad-escape-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
+    (t) => replace(t, 'catch { return "a malformed percent escape"; }', "catch { return null; }"), AGORA],
 ];
 
 let expectedTests;

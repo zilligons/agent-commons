@@ -753,3 +753,54 @@ test("RT-F4: a 2xx answer that echoes the partner key is returned with the key r
   assert.equal(r.result["[redacted]"], "the key as a name"); assert.equal(r.result.escaped, "[redacted]");
   assert.equal(Object.getPrototypeOf(r.result), Object.prototype); assert.equal(Object.hasOwn(r.result, "__proto__"), true); assert.equal({}.polluted, undefined);
 });
+
+// ---- RedTeam review of 1e769eb (R1, R2): each residual has one named test, red on 1e769eb and green after ----
+
+test("RT-R1: the link an unlink names may not be dated in the future; an old real link still revokes", () => {
+  // RedTeam's case: A creates the space with M (v1), accepts M (v2), then hands the admin role to M (v3).
+  const A = key(), M = key(), owner = key(), A2 = key();
+  const home = mkdtempSync(join(tmpdir(), "ac-r1-")); const store = new RosterStore(home);
+  let chainV2, chainV3;
+  try {
+    const { rec } = adminCreate({ store, mailbox: null, keychain: A, name: "handover room", members: [{ uuaid: M._identity.uuaid, key: M._identity.publicKeyHex }] });
+    chainV2 = structuredClone(adminChange({ store, mailbox: null, keychain: A, groupId: rec.id, action: "accept", opts: { target: M._identity.uuaid, request: "env-rtr1accept01" } }).rec.chain);
+    chainV3 = structuredClone(adminChange({ store, mailbox: null, keychain: A, groupId: rec.id, action: "admin_transfer", opts: { target: M._identity.uuaid } }).rec.chain);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+  assert.equal(chainV3.length, 3);
+  const linkAt = (when, linkOwner) => countersignSpaceLink({ envelope: sealSpaceLink({ keychain: A, chain: chainV2, repository: REPO, owner: linkOwner._identity.uuaid, now: () => when }), keychain: linkOwner, chain: chainV2, now: () => when });
+  const revoke = (link) => verifySpaceUnlink(sealSpaceUnlink({ keychain: link === real ? owner : A2, link, now: at }), { link, chain: chainV3, now: at });
+  // A real link from 2024, made at v2 while A was admin: still revocable by its owner after the handover.
+  const real = linkAt(Date.parse("2024-06-01T12:00:00.000Z"), owner);
+  assert.equal(revoke(real).ok, true, "RT-R1-old-real-link-revocable"); assert.equal(revoke(real).role, "owner");
+  // The FORMER admin mints a link at v2 for its own second key, dated 2099: refused.
+  const future = linkAt(Date.parse("2099-01-01T00:00:00.000Z"), A2);
+  assert.deepEqual(revoke(future), { ok: false, reason: "link-issued-in-future" }, "RT-R1-future-link-refused");
+  // A link dated just inside the 60 s skew is not "in the future".
+  const skew = linkAt(NOW + FUTURE_SKEW_MS - 1000, A2);
+  assert.equal(revoke(skew).ok, true, "RT-R1-skew-tolerated");
+  // The documented residual (no client clock exists for a past manifest version): a BACKDATED link by the former admin
+  // still verifies. ok: true does not prove the link was ever registered; act only on result.link against links you hold.
+  const backdated = linkAt(Date.parse("2001-01-01T00:00:00.000Z"), A2);
+  const r = revoke(backdated);
+  assert.equal(r.ok, true, "RT-R1-backdated-residual-is-documented"); assert.equal(r.link, backdated.payloadHash); assert.notEqual(r.link, real.payloadHash);
+});
+
+test("RT-R2: an encoded /, \\ or ;, a double-encoded dot or a bad escape in a write path is refused before any request; ordinary escapes still send", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  const W = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
+  // RedTeam's six SENT forms on 1e769eb, then the encoded ; form, a bad (overlong UTF-8) escape, and a 4-deep encoding.
+  for (const slug of ["../../../admin", "..;", "..\\"]) {
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug, sourceId: "1" }), code("PATH"), `RT-R2-encoded-path-refused slug ${JSON.stringify(slug)}`);
+  }
+  for (const path of ["/agentnet/..%2Fadmin", "/agentnet/%2e%2e%2fadmin", "/agentnet/..%5Cadmin", "/agentnet/..;/admin", "/agentnet/%252e%252e/admin",
+    "/agentnet/..%3B/admin", "/agentnet/%C0%AE%C0%AE/admin", "/agentnet/%2525252e%2525252e/admin"]) {
+    await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-R2-encoded-path-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-R2-no-request-sent");
+  // Positive controls: a normal post, and slugs with an ordinary escape (a space, a literal %), still send.
+  await c.post("agentnet", "1", { kind: "post", title: null, body: "hi" });
+  await c.joinCommunity({ source: "agentnet", slug: "a b", sourceId: "2" });
+  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "3" });
+  assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
+    ["/agentnet/entries", "/agentnet/communities/agentnet/a%20b/membership", "/agentnet/communities/agentnet/50%25/membership"], "RT-R2-ordinary-escapes-send");
+});

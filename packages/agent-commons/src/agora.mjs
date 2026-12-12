@@ -324,17 +324,39 @@ function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) 
 /** The only request headers the client ever sends. Nothing browser-like: no Origin, no Sec-Fetch-*. */
 export const AGORA_REQUEST_HEADERS = Object.freeze(["accept", "content-type", "content-length", "authorization", IDENTITY_AUTH_HEADER, "x-agora-capability", "user-agent", "host", "connection"]); // connection: node:http hop-by-hop
 const WRITE_PATH = /^\/(agentnet\/|agora\/repositories\/)[A-Za-z0-9._~%:@!$&'()*+,;=\/-]+$/;
+/** R2: the most times a write-path segment is percent-decoded; a segment still encoded after that is refused. */
+const PATH_DECODE_ROUNDS = 3;
+const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/;
+/**
+ * R2 (RedTeam review of 1e769eb): a front proxy may decode %2F, %5C or a double-encoded dot before it routes, and some
+ * servers read "..;" as "..". So each segment is decoded until it is stable (at most PATH_DECODE_ROUNDS times; a
+ * malformed escape is refused), and refused when any form of it is "." or "..", or contains "/", "\" or ";".
+ * Returns what is wrong, or null.
+ */
+function segmentProblem(raw) {
+  let s = raw;
+  for (let round = 0; ; round++) {
+    if (s === "." || s === "..") return "a . or .. segment";
+    if (s.includes("/") || s.includes("\\")) return "an encoded / or \\ in a segment";
+    if (s.includes(";")) return "a ; in a segment (as in ..;)";
+    if (!PERCENT_ESCAPE.test(s)) return null;
+    if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";
+    try { s = decodeURIComponent(s); } catch { return "a malformed percent escape"; }
+  }
+}
 /**
  * F3 (RedTeam review of f73ff1ec): WRITE_PATH alone checks the raw string, and new URL() later resolves dot segments, so
  * "/agentnet/../x" or "/agentnet/%2e%2e/x" would send the Bearer key and the capability to another path on the same
- * origin. A write path is refused unless it has no "." or ".." segment (plain or percent-encoded) and resolves, against
- * this origin exactly as exchange() resolves it, to itself. Checked before any request.
+ * origin. A write path is refused when a segment has a problem (segmentProblem: a dot segment, plain or encoded, an
+ * encoded / or \, a ;, or a bad or too-deep escape), or when it does not resolve, against this origin exactly as
+ * exchange() resolves it, to itself. Checked before any request.
  */
 function assertWritePath(path, origin) {
   if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");
-  const dotSegment = path.split("/").some((s) => { const d = s.toLowerCase().replaceAll("%2e", "."); return d === "." || d === ".."; });
+  const problem = path.split("/").map(segmentProblem).find((x) => x !== null);
+  if (problem) fail("PATH", `an Agora write path may not have ${problem}; nothing was sent`);
   let resolved = null; try { resolved = new URL(path, origin).pathname; } catch { /* refused below */ }
-  if (dotSegment || resolved !== path) fail("PATH", "an Agora write path has no . or .. segment and is sent exactly as written");
+  if (resolved !== path) fail("PATH", "an Agora write path has no . or .. segment and is sent exactly as written");
 }
 
 export class AgoraClient {
@@ -582,20 +604,18 @@ function recordNonce(nonce) {
   if (typeof n !== "string" || !RECORD_NONCE.test(n)) fail("NONCE", "nonce is 22 to 128 base64url characters");
   return n;
 }
-/** F1: module-private, so no caller can pass it and switch freshness off. */
-const NO_CLOCK = Symbol("agora.noClock");
 /**
- * created <= now + 60 s, created < not_after <= created + max, not_after > now. With `now` NO_CLOCK (F1: the link an
- * unlink names), only the clock-free checks run: real timestamps and a window of at most `max`.
+ * created <= now + 60 s, created < not_after <= created + max, not_after > now. allowExpired (F1, only for the link an
+ * unlink names, so an old link stays revocable) skips the last check alone: R1 (RedTeam review of 1e769eb), a link dated
+ * in the future is still refused. Module-private: no public verifier passes allowExpired.
  */
-function windowProblem(p, now, maxMs) {
+function windowProblem(p, now, maxMs, allowExpired = false) {
   if (!isValidUtcTimestamp(p.created) || !isValidUtcTimestamp(p.not_after)) return "bad-time";
-  const fresh = now !== NO_CLOCK;
-  const c = Date.parse(p.created), n = Date.parse(p.not_after), t = fresh ? now() : 0;
+  const c = Date.parse(p.created), n = Date.parse(p.not_after), t = now();
   if (!Number.isFinite(t)) return "bad-time";
-  if (fresh && c > t + FUTURE_SKEW_MS) return "issued-in-future";
+  if (c > t + FUTURE_SKEW_MS) return "issued-in-future";
   if (!(n > c) || n - c > maxMs) return "ttl-too-long";
-  if (fresh && n <= t) return "expired";
+  if (n <= t && !allowExpired) return "expired";
   return null;
 }
 
@@ -649,7 +669,7 @@ export function countersignSpaceLink({ envelope, keychain, keyId, chain, aud = A
  * version the link names (that prefix of the verified chain, with that version's admin), so a link stays revocable
  * after the space has changed. Every other check is the same.
  */
-function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atLinkManifest = false }) {
+function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atLinkManifest = false, allowExpired = false }) {
   const no = (reason) => ({ ok: false, reason });
   const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_LINK_CTX, aud, fields: SPACE_LINK_FIELDS });
   if (!r.ok) return r;
@@ -658,7 +678,7 @@ function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atL
   if (typeof p.repository !== "string" || !REPOSITORY_ID.test(p.repository)) return no("bad-repository");
   if (typeof p.owner !== "string" || !AGENT_UUAID.test(p.owner)) return no("bad-owner");
   if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
-  const w = windowProblem(p, now, maxAgeMs);
+  const w = windowProblem(p, now, maxAgeMs, allowExpired);
   if (w) return no(w);
   let v = verifySpaceChain(chain);
   if (!v.ok) return no(`chain-${v.reason}`);
@@ -701,12 +721,16 @@ export function sealSpaceUnlink({ keychain, keyId, link, chain = null, aud = AGO
  * { ok: false, reason }.
  *
  * F1 (RedTeam review of f73ff1ec): `chain` is REQUIRED, and the link is verified as verifySpaceLink verifies it (exact
- * fields, ctx, aud, payloadHash, the admin's signature against the chain, a key-derived owner's signature), except the
- * freshness window, so an old link stays revocable. The link is checked against the chain as it was at the manifest
- * version it names, so a link stays revocable after the space has changed. A link that fails gives "link-<reason>".
- * The unlink itself must be fresh, name that link, and be signed by its key-derived revoker. role "owner": the revoker
- * is the verified link's owner and signed with the key that address derives from. role "admin": the revoker is the
- * chain's current admin. The Agora re-checks that the role is still current.
+ * fields, ctx, aud, payloadHash, the admin's signature against the chain, a key-derived owner's signature), except
+ * expiry, so an old link stays revocable. R1: a link dated in the future is refused. The link is checked against the
+ * chain as it was at the manifest version it names, so a link stays revocable after the space has changed. A link that
+ * fails gives "link-<reason>". The unlink itself must be fresh, name that link, and be signed by its key-derived
+ * revoker. role "owner": the revoker is the verified link's owner and signed with the key that address derives from.
+ * role "admin": the revoker is the chain's current admin. The Agora re-checks that the role is still current.
+ *
+ * R1 (RedTeam review of 1e769eb): ok: true proves that the unlink is well formed and signed by a party to the link it
+ * names. It does NOT prove that the link was ever registered: a former admin can still sign a new, backdated link at a
+ * manifest version where it was admin. Act only on `result.link`, and only against links you hold.
  */
 export function verifySpaceUnlink(envelope, { link, chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
   try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }
@@ -725,7 +749,7 @@ function checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }) {
   if (w) return no(w);
   if (typeof p.agent_uuaid !== "string" || !SELF_CERTIFYING.test(p.agent_uuaid)) return no("revoker-not-key-derived");
   if (!r.signers.some((pk) => keyBindsAgentUuaid(p.agent_uuaid, pk))) return no("revoker-did-not-sign");
-  const l = checkSpaceLink(link, { chain, aud, now: NO_CLOCK, maxAgeMs: SPACE_LINK_MAX_AGE_MS, requireOwner: true, atLinkManifest: true });
+  const l = checkSpaceLink(link, { chain, aud, now, maxAgeMs: SPACE_LINK_MAX_AGE_MS, requireOwner: true, atLinkManifest: true, allowExpired: true });
   if (!l.ok) return no(`link-${l.reason}`);
   if (p.space !== l.space || p.repository !== l.repository) return no("link-mismatch");
   let role = null;

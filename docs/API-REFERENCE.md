@@ -51,7 +51,8 @@ vendored client a copy of the caller's own properties), `MemoryLoopbackTransport
 is unset and gets its default. The same holds for the policy fields and admission entries that `RegistryTrust`,
 the offline check and `SpaceDriver` read, and for every environment variable the package reads (`AGENT_COMMONS_OFFLINE`,
 `AGENT_COMMONS_PASSPHRASE`, the import passphrase variable, the Agora partner key): only an own property of
-`process.env`, that is, a real environment variable, counts. Not covered in 1.1.1: `/relay/*`, `AgentCommons` and
+`process.env`, that is, a real environment variable, counts. `/relay/client` is covered too (see its section). Not
+covered in 1.1.1: the other `/relay/*` subpaths, `AgentCommons` and
 the runtime, `/collaboration`, `/governance`, `/continuity`, `/cohort`, and the fields of server responses and
 received messages.
 
@@ -295,6 +296,14 @@ Exports `RelayClient`, `RelayClientError`, `runClientCommand`, `clientMain`, `so
 - `CLIENT_LIMITS` is a 300,000 ms maximum back-off, a 86,400,000 ms record lifetime and a 40,000 ms request
   timeout.
 - `runClientCommand(command, options)` runs one CLI client command (see the CLI reference).
+- Since 1.1.1, every option is read from the caller's OWN properties only: the `RelayClient` constructor, `enroll`,
+  `enqueue`, `readInbox`, `runOnce`, `writePins`, `RelayClientError`, `runClientCommand` (its options and each flag)
+  and `clientMain`. An invite's `kind`, `relay.origin` and `relay.public_key` must be its own properties, or `enroll`
+  refuses it (`bad-invite`) before anything is sent. Not covered: the fields of relay responses and stored state.
+- Since 1.1.1, each request goes through the same `Object.prototype` check and own agent as `/agora` (see `/agora`).
+  While `Object.prototype` has an added or replaced property, the request is refused with `polluted-prototype` and
+  nothing is sent. The refusal is temporary: `drain()` keeps the outbox record and retries it until it expires. A
+  process that adds anything to `Object.prototype` cannot reach the relay.
 
 ## `/relay/seed`
 
@@ -536,15 +545,16 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
 - Node's own HTTP, TLS and stream code reads options through `Object.prototype` too, some of them on objects Node builds
   itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`. The request is refused
   with `POLLUTED_PROTOTYPE` and nothing is sent if `Object.prototype` has any own property (string or symbol key) beyond
-  its 12 standard ones, or if one of those 12 is not what it was when the module loaded (its value, getter or setter,
-  compared by identity; a deleted one counts too). A standard property already replaced before the module loaded is not
-  detected. The error names only how many properties were added or replaced. The check runs as each request starts:
+  its 12 standard ones, or if one of those 12 is not what it was when the check's module loaded (its value, getter or
+  setter, compared by identity; a deleted one counts too). That module loads with the first of `/agora` and
+  `/relay/client` that the process imports. A standard property already replaced before then is not detected. The error names only how many properties were added or replaced. The check runs as each request starts:
   pollution that appears while a request is in flight is not checked, and the next request is refused. Each request
   goes through the client's own agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no
   keep-alive), with its own connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on
   `Object.prototype` before a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A
-  process that adds anything to `Object.prototype` cannot reach the Agora. This applies to `/agora` and
-  `Object.prototype`; it is not a claim about the other subpaths.
+  process that adds anything to `Object.prototype` cannot reach the Agora. This applies to `/agora`, to
+  `/relay/client` since 1.1.1 (the same check and own agent; see its section), and to `Object.prototype`; it is not a
+  claim about the other subpaths.
 - Because of that own agent, a setting on `http.globalAgent` or `https.globalAgent`, or a replaced global agent, does not
   apply to Agora requests, and neither does Node's environment proxy (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or
   `HTTPS_PROXY`): the request connects directly. Tested on Node 22.23.2 and 24.21.0 with a loopback proxy that a plain

@@ -29,7 +29,8 @@ Changes since 1.1.0:
   forms of `/ \ ; ? #`, `%25u002e` and any other double encoding, and an empty segment (`//` or a trailing `/`). Tamil,
   accented letters, emoji, a space inside a word and an ordinary escape such as `%41` are still sent as written.
   **The cost:** a slug or segment with a literal `%`, `?` or `#`, or made only of dots or whitespace, is now refused
-  (`;` already was). The slug `50%` was sent in 1.1.0 (as `50%25`) and is refused in 1.1.1.
+  (`;` already was). The slug `50%` was sent in 1.1.0 (as `50%25`) and is refused in 1.1.1. An empty segment (`//` or
+  a trailing `/`) is refused too, on purpose: a proxy can merge `//` or route a trailing `/` differently.
 - **Outside `/agora` too, no option, environment variable, policy field or admission entry is read from
   `Object.prototype`** (the same class 1.1.0 closed in `/agora`). With a polluted `Object.prototype` (a
   prototype-pollution bug anywhere in the process), 1.1.0 could, for an option the caller left out: turn egress on
@@ -41,10 +42,33 @@ Changes since 1.1.0:
   received message (`/spaces`); or lift or zero the chain cap of `verifySpaceChain` (RedTeam T2). Each of these now
   reads only the caller's own properties, through one shared helper, and every environment variable is read as an
   own property of `process.env` only. **What changes for callers:** an option inherited from a class prototype is no
-  longer read; pass options as own properties. Not covered in 1.1.1: `/relay/*`, the runtime, `/collaboration`,
-  `/governance`, `/continuity`, `/cohort`, and the fields of server responses and received messages.
+  longer read; pass options as own properties. Not covered in 1.1.1: `/relay/*` other than `/relay/client` (see
+  Security), the runtime, `/collaboration`, `/governance`, `/continuity`, `/cohort`, and the fields of server
+  responses and received messages.
 - **Tests:** the transport FIFO test waits for its second callback instead of a fixed 80 ms, which a loaded machine
   could outrun. `npm test` now removes every temp dir it makes (one run left 129 in 1.1.0).
+
+### Security
+
+- **`/relay/client` could send an enrollment invite's secret to a host other than the invite's relay.** Affected:
+  every published version with `/relay/client`, 0.2.0-alpha.4 up to 1.1.0, including 1.0.1 (`src/relay/client.mjs` is
+  the same file in each). The precondition is a polluted `Object.prototype` (a prototype-pollution bug anywhere in the
+  caller's process). The client then read, through `Object.prototype`, options the caller did not give:
+  - `relayUrl`, when a `RelayClient` was made without one. The value stayed after the pollution was removed, and
+    `enroll` posted the invite's id and secret to it. Tested on loopback: the receiver enrolled its OWN key with
+    them, and after the owner and seat confirmations that key was the member; the invite's holder was then refused.
+  - `url` in each request, which won over the pinned relay origin for member requests.
+  - Node's request options `ca` and `writev`, so the secret reached a host on the path with a certificate no trust
+    store accepts, or a stream hook (tested; `agent` and `createConnection` did not apply, because the client passed
+    its own `agent: false`).
+
+  The owner and seat confirmations still gate every enrollment, and each response must verify against the pinned
+  relay key. **The fix:** `/relay/client` reads every option, CLI flag, outbox record and invite destination
+  (`kind`, `relay.origin`, `relay.public_key`) from own properties only. Each relay request now goes through the same
+  `Object.prototype` check and own agent as `/agora` (one shared implementation): while `Object.prototype` has an added
+  or replaced property, the request is refused with `polluted-prototype` and nothing is sent. The refusal is
+  temporary, so the outbox keeps the record and retries it until it expires. **The cost:** a process that adds
+  anything to `Object.prototype` cannot reach the relay.
 
 ## 1.1.0
 

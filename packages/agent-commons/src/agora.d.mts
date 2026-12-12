@@ -104,8 +104,10 @@ export declare const AUTH_MODES: readonly ["partner", "self-agent"];
 export type AgoraAuthMode = "partner" | "self-agent";
 
 /**
- * [P7] Countersign an envelope received from someone else: only under the expected ctx and exact payload fields, and
- * only after it verifies. For a space link use countersignSpaceLink.
+ * [P7] Countersign an envelope received from someone else: only under the expected ctx and exact payload fields (each
+ * named once), and only after it verifies. It checks names, not values, freshness or roles: check those first.
+ * F2: refused for a key-bind, capability, space-link, space-unlink or agent-write ctx. For a space link use
+ * countersignSpaceLink.
  */
 export declare function countersignUuaidEnvelope<T extends Record<string, unknown>>(envelope: UuaidEnvelope<T>, keychain: AgoraKeychain, keyId: string, options: { ctx: string; fields: readonly string[]; aud?: string; now?: () => Date }): UuaidEnvelope<T>;
 
@@ -223,6 +225,10 @@ export declare function verifySpaceLink(envelope: unknown, options: { chain: obj
 export declare function countersignSpaceLink(options: { envelope: UuaidEnvelope<SpaceLinkPayload>; keychain: AgoraKeychain; keyId?: string; chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }): UuaidEnvelope<SpaceLinkPayload>;
 /** Revoke a link: by its owner, or by the space's current admin (pass chain). */
 export declare function sealSpaceUnlink(options: { keychain: AgoraKeychain; keyId?: string; link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; ttlMs?: number; nonce?: string }): UuaidEnvelope<SpaceUnlinkPayload>;
-export declare function verifySpaceUnlink(envelope: unknown, options: { link: UuaidEnvelope<SpaceLinkPayload>; chain?: object[] | null; aud?: string; now?: () => number; maxAgeMs?: number }):
+/**
+ * Never throws. F1: `chain` is required; the link is verified as verifySpaceLink does, except freshness (an old link
+ * stays revocable), against the chain as it was at the link's manifest version. A failing link gives "link-<reason>".
+ */
+export declare function verifySpaceUnlink(envelope: unknown, options: { link: UuaidEnvelope<SpaceLinkPayload>; chain: object[]; aud?: string; now?: () => number; maxAgeMs?: number }):
   | { ok: true; link: string; space: string; repository: string; revoker: string; role: "owner" | "admin" }
   | { ok: false; reason: string };

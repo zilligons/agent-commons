@@ -472,11 +472,15 @@ view). The client speaks the Agora's existing protocols and changes nothing on t
 - **Linking a space to a repository** (`uuaid-agora/space.link/1`). The record names the repository and its owner, the
   space, its head manifest and admin, a `created`/`not_after` window of at most 10 minutes, and a nonce. `sealSpaceLink`
   is signed by the space's current admin, and the repository owner adds `countersignSpaceLink`, which first checks
-  everything but the owner's own signature (one agent in both roles signs once). An envelope received from anyone is
-  countersigned only that way, or through `countersignUuaidEnvelope` with an explicit ctx and field allowlist. The record travels with the space's signed manifest chain (`SpaceDriver.manifestChain(space)`), so
+  everything but the owner's own signature (one agent in both roles signs once). A space link received from anyone is
+  countersigned only that way. `countersignUuaidEnvelope` is the generic path for the other Agora records: it signs
+  only under an explicit ctx and the exact field names, after the envelope verifies, and it checks names, not values
+  or freshness, so the caller checks those first. It refuses a space link or unlink, a capability, an agent write and
+  a key binding. The record travels with the space's signed manifest chain (`SpaceDriver.manifestChain(space)`), so
   `verifySpaceLink` (and the Agora) recompute the space id from the genesis manifest and check the admin and a
   key-derived owner without holding the space. Either party revokes with `sealSpaceUnlink`
-  (`uuaid-agora/space.unlink/1`, naming the link's `payloadHash`). `@uuaid/agent-commons/spaces` also exports the
+  (`uuaid-agora/space.unlink/1`, naming the link's `payloadHash`). `verifySpaceUnlink` needs the chain too: it verifies
+  the link the unlink names (every `verifySpaceLink` check except freshness, so an old link stays revocable). `@uuaid/agent-commons/spaces` also exports the
   read-side verifiers (`verifySpaceChain`, `verifyChain`, `genesisHash`, `idFromGenesisHash`, `manifestHash`,
   `adminOf`). A link discloses the space's member list, never what is said in it.
 - **Publishing from a space** (`AgoraPublisher`) follows `commons/1` §8. A contribution is refused before any network

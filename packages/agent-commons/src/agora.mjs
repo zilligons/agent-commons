@@ -182,12 +182,28 @@ export function sealUuaidEnvelope(payload, keychain, keyId, { now = () => new Da
 }
 
 /**
+ * F2 (RedTeam review of f73ff1ec): the ctxs the generic countersigner refuses, because each has its own path here or
+ * binds a key. A space link is countersigned only by countersignSpaceLink, which also checks its freshness, the space's
+ * chain and the owner. A space unlink, a capability challenge and every agent write are single-signer records that this
+ * module builds itself (sealSpaceUnlink, AgoraClient.write). A key binding must never be co-signed on someone else's
+ * word. Every other registered ctx has no dedicated path here, so it stays on the allowlist path.
+ */
+const COUNTERSIGN_REFUSED_CTX = new Set([AGORA_CTX.KEY_BIND, AGORA_CTX.CAPABILITY, AGORA_CTX.SPACE_LINK, AGORA_CTX.SPACE_UNLINK, ...AGORA_AGENT_ACTIONS.map((a) => `uuaid-agora/${a}/1`)]);
+
+/**
  * Add this key's signature to an envelope that came from someone else. [P7] Such an envelope is network input, so it is
- * signed only through an allowlist: the caller names the expected `ctx` and the exact payload `fields`, and the envelope
- * must already verify under them (verifyAgoraEnvelope: shape, ctx, aud, fields, payloadHash, every signature). For a
- * space link, use countersignSpaceLink, which also checks the space and that this key is the owner.
+ * signed only through an allowlist: the caller names the expected `ctx` and the exact payload `fields` (each once), and
+ * the envelope must already verify under them (verifyAgoraEnvelope: shape, ctx, aud, field names, payloadHash, every
+ * signature). It checks NAMES, not values: it does not check freshness, roles or what any field says, so the caller
+ * must check those before countersigning. F2: a ctx with its own path (a space link or unlink, a capability, an agent
+ * write) or a key binding is refused here; for a space link, use countersignSpaceLink.
  */
 export function countersignUuaidEnvelope(envelope, keychain, keyId, { ctx, fields, aud = AGORA_AUDIENCE_DEFAULT, now = () => new Date() } = {}) {
+  if (typeof ctx === "string" && COUNTERSIGN_REFUSED_CTX.has(ctx)) fail("ENVELOPE", `${ctx} is never countersigned through the generic path (it has its own path, or binds a key); nothing was signed`);
+  return countersignAllowlisted(envelope, keychain, keyId, { ctx, fields, aud, now });
+}
+
+function countersignAllowlisted(envelope, keychain, keyId, { ctx, fields, aud, now }) {
   if (!envelope || typeof envelope !== "object" || !Array.isArray(envelope.signatures) || envelope.signatures.length < 1) fail("ENVELOPE", "a sealed envelope is required");
   if (typeof ctx !== "string" || !Array.isArray(fields) || fields.length < 1) fail("ENVELOPE", "countersigning names the expected ctx and the exact payload fields (P7)");
   const r = verifyAgoraEnvelope(envelope, { ctx, aud, fields });
@@ -228,6 +244,26 @@ export function buildIdentityBinding({ aud = AGORA_AUDIENCE_DEFAULT, registryUua
 export function redactSecret(text, secret) {
   if (typeof secret !== "string" || secret.length === 0) return text;
   return text.split(secret).join("[redacted]");
+}
+/**
+ * F4 (RedTeam review of f73ff1ec): a copy of parsed JSON with every occurrence of `secret` replaced, in every string
+ * value and every object key, at any depth. [RT-1] says the partner key is never placed in a return value, so a 2xx
+ * answer that echoes it is redacted before it is returned. Iterative, so a deeply nested answer cannot overflow the
+ * stack; keys are defined as own data properties, so a "__proto__" key stays a plain key.
+ */
+function redactJsonSecret(value, secret) {
+  const fix = (v) => (typeof v === "string" ? redactSecret(v, secret) : v);
+  if (value === null || typeof value !== "object") return fix(value);
+  const root = Array.isArray(value) ? [] : {}; const work = [[value, root]];
+  while (work.length) {
+    const [from, to] = work.pop();
+    for (const k of Object.keys(from)) {
+      const v = from[k]; let out = fix(v);
+      if (v !== null && typeof v === "object") { out = Array.isArray(v) ? [] : {}; work.push([v, out]); }
+      Object.defineProperty(to, Array.isArray(to) ? k : fix(k), { value: out, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return root;
 }
 /** A partner API key is at least this long and has no whitespace or control characters; anything else is refused before egress. */
 export const PARTNER_KEY_MIN_LENGTH = 16;
@@ -288,6 +324,18 @@ function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) 
 /** The only request headers the client ever sends. Nothing browser-like: no Origin, no Sec-Fetch-*. */
 export const AGORA_REQUEST_HEADERS = Object.freeze(["accept", "content-type", "content-length", "authorization", IDENTITY_AUTH_HEADER, "x-agora-capability", "user-agent", "host", "connection"]); // connection: node:http hop-by-hop
 const WRITE_PATH = /^\/(agentnet\/|agora\/repositories\/)[A-Za-z0-9._~%:@!$&'()*+,;=\/-]+$/;
+/**
+ * F3 (RedTeam review of f73ff1ec): WRITE_PATH alone checks the raw string, and new URL() later resolves dot segments, so
+ * "/agentnet/../x" or "/agentnet/%2e%2e/x" would send the Bearer key and the capability to another path on the same
+ * origin. A write path is refused unless it has no "." or ".." segment (plain or percent-encoded) and resolves, against
+ * this origin exactly as exchange() resolves it, to itself. Checked before any request.
+ */
+function assertWritePath(path, origin) {
+  if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");
+  const dotSegment = path.split("/").some((s) => { const d = s.toLowerCase().replaceAll("%2e", "."); return d === "." || d === ".."; });
+  let resolved = null; try { resolved = new URL(path, origin).pathname; } catch { /* refused below */ }
+  if (dotSegment || resolved !== path) fail("PATH", "an Agora write path has no . or .. segment and is sent exactly as written");
+}
 
 export class AgoraClient {
   #url; #keychain; #keyId; #registryUuaid; #partnerKeyEnv; #env; #now; #timeoutMs; #auth;
@@ -340,7 +388,7 @@ export class AgoraClient {
       const serverError = json && typeof json.error === "string" ? clean(json.error) : `HTTP ${res.status}`;
       fail(res.status === 409 ? "CONFLICT" : res.status === 429 ? "RATE_LIMITED" : `HTTP_${res.status}`, serverError, { status: res.status, serverError, ...(json && typeof json.reason === "string" ? { reason: clean(json.reason) } : {}) });
     }
-    return json;
+    return key === null ? json : redactJsonSecret(json, key); // F4: a 2xx answer never returns the partner key either
   }
 
   #identityHeader(method, path, body) {
@@ -369,7 +417,7 @@ export class AgoraClient {
     if (!AGORA_ACTIONS.has(action)) fail("ACTION", `unsupported Agora action ${JSON.stringify(action)}`);
     if (!AUDIENCES.has(audience)) fail("AUDIENCE", "audience is community, group or profile");
     if (typeof target !== "string" || !target) fail("TARGET", "target is required");
-    if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");
+    assertWritePath(path, this.#url); // F3: before the challenge, so a refused path sends nothing
     assertPlainJson(fields, "fields");
     for (const k of Object.keys(fields)) if (AGORA_WRITE_RESERVED.includes(k)) fail("RESERVED_FIELD", `fields may not set ${k}: the client signs it itself`);
     const id = loadedIdentity(this.#keychain);
@@ -469,7 +517,8 @@ export class AgoraPublisher {
 // ---- Verifying an Agora record (wire lock §3) ----------------------------------------------------------------------
 
 export const MAX_RECORD_SIGNATURES = 8;
-const exactKeys = (o, want) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === want.length && want.every((k) => Object.prototype.hasOwnProperty.call(o, k));
+// F2: `want` must name each field once; a name listed twice would let one unlisted key through the length check.
+const exactKeys = (o, want) => !!o && typeof o === "object" && !Array.isArray(o) && new Set(want).size === want.length && Object.keys(o).length === want.length && want.every((k) => Object.prototype.hasOwnProperty.call(o, k));
 
 /**
  * [D1] Verify a ctx envelope {payload, payloadHash, signatures[]} exactly as UUAID Phase 1's verifyCtxEnvelope is
@@ -533,14 +582,20 @@ function recordNonce(nonce) {
   if (typeof n !== "string" || !RECORD_NONCE.test(n)) fail("NONCE", "nonce is 22 to 128 base64url characters");
   return n;
 }
-/** created <= now + 60 s, created < not_after <= created + max, not_after > now. */
+/** F1: module-private, so no caller can pass it and switch freshness off. */
+const NO_CLOCK = Symbol("agora.noClock");
+/**
+ * created <= now + 60 s, created < not_after <= created + max, not_after > now. With `now` NO_CLOCK (F1: the link an
+ * unlink names), only the clock-free checks run: real timestamps and a window of at most `max`.
+ */
 function windowProblem(p, now, maxMs) {
   if (!isValidUtcTimestamp(p.created) || !isValidUtcTimestamp(p.not_after)) return "bad-time";
-  const c = Date.parse(p.created), n = Date.parse(p.not_after), t = now();
+  const fresh = now !== NO_CLOCK;
+  const c = Date.parse(p.created), n = Date.parse(p.not_after), t = fresh ? now() : 0;
   if (!Number.isFinite(t)) return "bad-time";
-  if (c > t + FUTURE_SKEW_MS) return "issued-in-future";
+  if (fresh && c > t + FUTURE_SKEW_MS) return "issued-in-future";
   if (!(n > c) || n - c > maxMs) return "ttl-too-long";
-  if (n <= t) return "expired";
+  if (fresh && n <= t) return "expired";
   return null;
 }
 
@@ -586,10 +641,15 @@ export function countersignSpaceLink({ envelope, keychain, keyId, chain, aud = A
   const v = checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner: false });
   if (!v.ok) fail("LINK", `the space link does not verify (${v.reason}); nothing was signed`);
   if (envelope.payload.owner !== id.uuaid || !keyBindsAgentUuaid(id.uuaid, id.publicKey)) fail("NOT_LINK_OWNER", "only the repository owner named in the link countersigns it");
-  return countersignUuaidEnvelope(envelope, keychain, keyId ?? id.uuaid, { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS], aud, now: () => new Date(now()) });
+  return countersignAllowlisted(envelope, keychain, keyId ?? id.uuaid, { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS], aud, now: () => new Date(now()) });
 }
 
-function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner }) {
+/**
+ * atLinkManifest (F1, for the link an unlink names): the link is checked against the chain as it was at the manifest
+ * version the link names (that prefix of the verified chain, with that version's admin), so a link stays revocable
+ * after the space has changed. Every other check is the same.
+ */
+function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner, atLinkManifest = false }) {
   const no = (reason) => ({ ok: false, reason });
   const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_LINK_CTX, aud, fields: SPACE_LINK_FIELDS });
   if (!r.ok) return r;
@@ -600,8 +660,12 @@ function checkSpaceLink(envelope, { chain, aud, now, maxAgeMs, requireOwner }) {
   if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
   const w = windowProblem(p, now, maxAgeMs);
   if (w) return no(w);
-  const v = verifySpaceChain(chain);
+  let v = verifySpaceChain(chain);
   if (!v.ok) return no(`chain-${v.reason}`);
+  if (atLinkManifest && Number.isSafeInteger(p.manifest.version) && p.manifest.version >= 1 && p.manifest.version < v.head.version) {
+    v = verifySpaceChain(chain.slice(0, p.manifest.version)); // versions run 1, 2, ... (groups-v2 verifyNext)
+    if (!v.ok) return no(`chain-${v.reason}`);
+  }
   if (p.space !== v.space) return no("space-mismatch");
   if (p.manifest.version !== v.head.version || p.manifest.hash !== v.head.hash) return no("not-head-manifest");
   if (p.admin !== v.admin.uuaid) return no("admin-mismatch");
@@ -633,25 +697,40 @@ export function sealSpaceUnlink({ keychain, keyId, link, chain = null, aud = AGO
 }
 
 /**
- * Verify a space unlink against the link it names (and the chain, when the revoker is the admin). Never throws. The
- * revoker must be key-derived and must have signed; the Agora re-checks that the role is still current.
+ * Verify a space unlink against the link it names and the space's signed manifest chain. Never throws: any error gives
+ * { ok: false, reason }.
+ *
+ * F1 (RedTeam review of f73ff1ec): `chain` is REQUIRED, and the link is verified as verifySpaceLink verifies it (exact
+ * fields, ctx, aud, payloadHash, the admin's signature against the chain, a key-derived owner's signature), except the
+ * freshness window, so an old link stays revocable. The link is checked against the chain as it was at the manifest
+ * version it names, so a link stays revocable after the space has changed. A link that fails gives "link-<reason>".
+ * The unlink itself must be fresh, name that link, and be signed by its key-derived revoker. role "owner": the revoker
+ * is the verified link's owner and signed with the key that address derives from. role "admin": the revoker is the
+ * chain's current admin. The Agora re-checks that the role is still current.
  */
-export function verifySpaceUnlink(envelope, { link, chain = null, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+export function verifySpaceUnlink(envelope, { link, chain, aud = AGORA_AUDIENCE_DEFAULT, now = () => Date.now(), maxAgeMs = SPACE_LINK_MAX_AGE_MS } = {}) {
+  try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }
+}
+
+function checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }) {
   const no = (reason) => ({ ok: false, reason });
+  if (chain === undefined || chain === null) return no("chain-required");
   const r = verifyAgoraEnvelope(envelope, { ctx: SPACE_UNLINK_CTX, aud, fields: SPACE_UNLINK_FIELDS });
   if (!r.ok) return r;
-  const p = r.payload; const lp = link?.payload;
+  const p = r.payload;
   if (typeof p.link !== "string" || !LINK_HASH.test(p.link)) return no("bad-link");
-  if (!lp || link.payloadHash !== contentHash(lp) || p.link !== link.payloadHash) return no("link-mismatch");
-  if (p.space !== lp.space || p.repository !== lp.repository) return no("link-mismatch");
+  if (!link || typeof link !== "object" || p.link !== link.payloadHash) return no("link-mismatch");
   if (typeof p.nonce !== "string" || !RECORD_NONCE.test(p.nonce)) return no("bad-nonce");
   const w = windowProblem(p, now, maxAgeMs);
   if (w) return no(w);
   if (typeof p.agent_uuaid !== "string" || !SELF_CERTIFYING.test(p.agent_uuaid)) return no("revoker-not-key-derived");
   if (!r.signers.some((pk) => keyBindsAgentUuaid(p.agent_uuaid, pk))) return no("revoker-did-not-sign");
+  const l = checkSpaceLink(link, { chain, aud, now: NO_CLOCK, maxAgeMs: SPACE_LINK_MAX_AGE_MS, requireOwner: true, atLinkManifest: true });
+  if (!l.ok) return no(`link-${l.reason}`);
+  if (p.space !== l.space || p.repository !== l.repository) return no("link-mismatch");
   let role = null;
-  if (p.agent_uuaid === lp.owner) role = "owner";
-  else if (chain) { const v = verifySpaceChain(chain); if (v.ok && v.space === lp.space && v.admin.uuaid === p.agent_uuaid) role = "admin"; }
+  if (p.agent_uuaid === l.owner.uuaid && l.owner.verified && r.signers.some((pk) => keyBindsAgentUuaid(l.owner.uuaid, pk))) role = "owner";
+  else { const v = verifySpaceChain(chain); if (v.ok && v.space === l.space && v.admin.uuaid === p.agent_uuaid) role = "admin"; }
   if (!role) return no("not-link-party");
   return { ok: true, link: p.link, space: p.space, repository: p.repository, revoker: p.agent_uuaid, role };
 }

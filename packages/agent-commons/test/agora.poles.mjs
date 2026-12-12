@@ -84,6 +84,27 @@ const mutations = [
     (t) => replace(t, 'if (envelope.payload.owner !== id.uuaid || !keyBindsAgentUuaid(id.uuaid, id.publicKey)) fail("NOT_LINK_OWNER"', 'if (false) fail("NOT_LINK_OWNER"'), AGORA],
   ["D4-unlink-revoker-signature-not-required", "SPACE-UNLINK:", "SPACE-UNLINK-forged-revoker",
     (t) => replace(t, 'if (!r.signers.some((pk) => keyBindsAgentUuaid(p.agent_uuaid, pk))) return no("revoker-did-not-sign");', ""), AGORA],
+  // RedTeam review of f73ff1ec (F1-F4): each new guard must also be load-bearing
+  ["RT-F1-unlink-trusts-the-link", "RT-F1:", "RT-F1-forged-unsigned-link-refused",
+    (t) => replace(t, "if (!l.ok) return no(`link-${l.reason}`);", ""), AGORA],
+  ["RT-F1-unlink-chain-optional", "RT-F1:", "RT-F1-chain-required",
+    (t) => replace(t, 'if (chain === undefined || chain === null) return no("chain-required");', ""), AGORA],
+  ["RT-F1-unlink-may-throw", "RT-F1:", "RT-F1-never-throws",
+    (t) => replace(t, 'try { return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs }); } catch { return { ok: false, reason: "unverifiable" }; }', "return checkSpaceUnlink(envelope, { link, chain, aud, now, maxAgeMs });"), AGORA],
+  ["RT-F1-old-link-must-be-fresh", "RT-F1:", "RT-F1-old-link-revocable",
+    (t) => replace(t, "now: NO_CLOCK, maxAgeMs: SPACE_LINK_MAX_AGE_MS", "now, maxAgeMs: SPACE_LINK_MAX_AGE_MS"), AGORA],
+  ["RT-F1-old-link-checked-at-head", "RT-F1:", "RT-F1-old-link-revocable-after-space-changed",
+    (t) => replace(t, "requireOwner: true, atLinkManifest: true", "requireOwner: true, atLinkManifest: false"), AGORA],
+  ["RT-F2-own-path-ctx-countersigned", "RT-F2:", "RT-F2-stale-space-link-refused",
+    (t) => replace(t, 'if (typeof ctx === "string" && COUNTERSIGN_REFUSED_CTX.has(ctx)) fail(', "if (false) fail("), AGORA],
+  ["RT-F2-duplicate-field-names-accepted", "RT-F2:", "RT-F2-duplicate-field-refused",
+    (t) => replace(t, " && new Set(want).size === want.length", ""), AGORA],
+  ["RT-F3-dot-segment-path-sent", "RT-F3:", "RT-F3-slug-dotdot-refused",
+    (t) => replace(t, "assertWritePath(path, this.#url); // F3: before the challenge, so a refused path sends nothing", 'if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");'), AGORA],
+  ["RT-F4-2xx-not-redacted", "RT-F4:", "RT-F4-key-never-returned",
+    (t) => replace(t, "return key === null ? json : redactJsonSecret(json, key);", "return json;"), AGORA],
+  ["RT-F4-2xx-key-names-not-redacted", "RT-F4:", "RT-F4-key-never-returned",
+    (t) => replace(t, "Array.isArray(to) ? k : fix(k)", "k"), AGORA],
 ];
 
 let expectedTests;

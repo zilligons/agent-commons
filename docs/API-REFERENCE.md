@@ -478,6 +478,8 @@ buildIdentityBinding({ aud?, registryUuaid, keychain, issuedAt?, now? }): { bind
 new AgoraClient({ url?, keychain, keyId, registryUuaid, partnerKeyEnv?, env?, now?, timeoutMs? })
   .joinCommunity({ source, slug, sourceId, role? }) / .post(source, sourceId, { kind, title?, body, parentUuaid?, rootUuaid?, meta? }) / .write(request)
 new AgoraPublisher({ client, verifiedBinding? }).publish(contribution)   // commons/1 §8 gate
+countersignUuaidEnvelope(envelope, keychain, keyId, { ctx, fields, aud?, now? }): UuaidEnvelope   // allowlist only
+verifySpaceLink(envelope, { chain, aud?, now?, maxAgeMs? }), verifySpaceUnlink(envelope, { link, chain, aud?, now?, maxAgeMs? })
 agoraEgressAllowed(env?), contentHash(value), assertPlainJson(value), isValidUtcTimestamp(value), redactSecret(text, secret), AgoraError
 IDENTITY_BINDING_TYPE, AGORA_AUDIENCE_DEFAULT, PARTNER_KEY_ENV_DEFAULT, BINDING_MAX_AGE_MS, CAPABILITY_TTL_MAX_MS,
 AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABELS, PARTNER_KEY_MIN_LENGTH
@@ -495,10 +497,22 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   than `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
+  `write` refuses (`PATH`) a path with a `.` or `..` segment, plain or percent-encoded, or one the URL parser would
+  change, before any request.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
 - `assertPlainJson` refuses sparse arrays and arrays with extra properties (JCS and JSON disagree on holes).
   `isValidUtcTimestamp` accepts only a real instant (2026-02-30 and 23:59:60 are refused). A partner key the Agora
-  echoes back is replaced by `[redacted]` in every error field.
+  echoes back is replaced by `[redacted]` in every error field, and in every string and object key of a 2xx answer
+  before it is returned.
+- `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
+  the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
+  capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.
+- `verifySpaceUnlink` never throws, and needs the space's manifest `chain` (no chain gives `chain-required`). It
+  verifies the link the unlink names as `verifySpaceLink` does (fields, ctx, aud, the admin's signature against the
+  chain, a key-derived owner's signature) except freshness, so an old link stays revocable; the link is checked
+  against the chain as it was at the manifest version it names. A link that fails gives `link-<reason>`. `role` is
+  `owner` only when the revoker is that verified link's owner, and `admin` when the revoker is the chain's current
+  admin.
 - `AgoraPublisher.publish` refuses with `NOT_LINKED`, `PAID_TERMS`, `NO_LICENCE`, `NO_CONSENT`, `AUTHORS`, `TARGET`,
   `COMMUNITY` or `BODY` before any request, and returns `{ contributionPublished, moderationStatus, result }`.

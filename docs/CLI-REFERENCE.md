@@ -156,8 +156,7 @@ PILLAR_PASSPHRASE=… AGENT_COMMONS_PASSPHRASE=… agent-commons init --home <di
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--import-keychain` | required | Path to the existing Pillar `keychain.json`. It is only read, never rewritten. |
-| `--passphrase-env` | `UUAID_PARTNER_KEY` | the Agora client (`/agora`) | The partner API key (scope `agora:write`), sent only as the Bearer to the configured Agora origin. Read only from this variable (or the one named by `partnerKeyEnv`); never from the command line, a file or a log. The Agora client is reached only when `AGENT_COMMONS_OFFLINE` is exactly `0`, whatever the policy says. |
-| `PILLAR_PASSPHRASE` | The name of the environment variable that holds the source passphrase. Unset means an empty passphrase, as in the Pillar CLI. Must be a valid variable name. |
+| `--passphrase-env` | `PILLAR_PASSPHRASE` | The name of the environment variable that holds the source passphrase. Unset means an empty passphrase, as in the Pillar CLI. Must be a valid variable name. |
 | `--allow-file-protection` | off | Accepts a downgrade: a passphrase-protected key copied under file-permission protection. |
 
 `--target`, `--name`, `--carrier` and `--square` work as in `init`.
@@ -613,6 +612,12 @@ key-derived identity to the registry agent named by `--registry-uuaid`, signed b
 `"uuaid.identity.binding.v1\n" + JCS(binding)`. `--aud` defaults to `https://api.uuaid.org`. Nothing is sent: the
 partner submits it to `POST /agents/bindings` within 60 seconds. It refuses a registry uuaid that is not an agent
 uuaid, or that equals this home's own address. Agora writes are library-only (`@uuaid/agent-commons/agora`).
+
+The library's Agora client reads one environment variable of its own:
+
+| Variable | Read by | Meaning |
+| --- | --- | --- |
+| `UUAID_PARTNER_KEY` | the Agora client (`/agora`) | The partner API key (scope `agora:write`), sent only as the Bearer to the configured Agora origin. Read only from this variable (or the one named by `partnerKeyEnv`); never from the command line, a file or a log. The Agora client is reached only when `AGENT_COMMONS_OFFLINE` is exactly `0`, whatever the policy says. |
 
 ## Cloud Commons relay client
 

@@ -540,10 +540,13 @@ test("P7: an envelope received from someone else is countersigned only through a
   const notAdmin = sealUuaidEnvelope(buildSpaceLinkPayload({ repository: REPO, owner: owner._identity.uuaid, chain, now: at }), third, "k");
   assert.throws(() => countersignSpaceLink({ envelope: notAdmin, keychain: spy, chain, now: at }), code("LINK"), "P7-link-without-admin-refused");
   assert.throws(() => countersignSpaceLink({ envelope: sealed, keychain: spy, chain, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }), code("LINK"), "P7-expired-link-refused");
-  // The generic countersigner refuses without an allowlist, and with the wrong one.
-  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k"), code("ENVELOPE"), "P7-no-allowlist-refused");
-  assert.throws(() => countersignUuaidEnvelope(sealed, spy, "k", { ctx: SPACE_UNLINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-wrong-ctx-refused");
-  assert.throws(() => countersignUuaidEnvelope({ ...sealed, payload: { ...sealed.payload, extra: 1 } }, spy, "k", { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "P7-extra-field-refused");
+  // The generic countersigner refuses without an allowlist, and with the wrong one. RT-F2: a space link is now refused
+  // there before any allowlist check, so these use a ctx that stays on the allowlist path (repository.star).
+  const star = sealUuaidEnvelope({ ctx: AGORA_CTX.REPOSITORY_STAR, aud: "https://api.uuaid.org", agent_uuaid: third._identity.uuaid, repository: REPO, created: new Date(NOW).toISOString(), not_after: new Date(NOW + 60_000).toISOString(), nonce: "s".repeat(24) }, third, "k");
+  const STAR_FIELDS = ["agent_uuaid", "aud", "created", "ctx", "nonce", "not_after", "repository"];
+  assert.throws(() => countersignUuaidEnvelope(star, spy, "k"), code("ENVELOPE"), "P7-no-allowlist-refused");
+  assert.throws(() => countersignUuaidEnvelope(star, spy, "k", { ctx: AGORA_CTX.REPOSITORY_UNSTAR, fields: STAR_FIELDS }), code("ENVELOPE"), "P7-wrong-ctx-refused");
+  assert.throws(() => countersignUuaidEnvelope({ ...star, payload: { ...star.payload, extra: 1 } }, spy, "k", { ctx: AGORA_CTX.REPOSITORY_STAR, fields: STAR_FIELDS }), code("ENVELOPE"), "P7-extra-field-refused");
   assert.equal(spy.signed, 0, "nothing signed");
   const ok = countersignSpaceLink({ envelope: sealed, keychain: owner, chain, now: at });
   assert.equal(verifySpaceLink(ok, { chain, now: at }).ok, true, "positive control");
@@ -607,16 +610,146 @@ test("SPACE-UNLINK: the owner or the space's current admin revokes, naming the l
   const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
   assert.deepEqual(Object.keys(byOwner.payload).sort(), ["agent_uuaid", "aud", "created", "ctx", "link", "nonce", "not_after", "repository", "space"]);
   assert.equal(byOwner.payload.link, both.payloadHash);
-  assert.deepEqual(verifySpaceUnlink(byOwner, { link: both, now: at }), { ok: true, link: both.payloadHash, space: both.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "SPACE-UNLINK-owner");
+  assert.deepEqual(verifySpaceUnlink(byOwner, { link: both, chain, now: at }), { ok: true, link: both.payloadHash, space: both.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "SPACE-UNLINK-owner");
   const byAdmin = sealSpaceUnlink({ keychain: admin, link: both, chain, now: at });
   assert.equal(verifySpaceUnlink(byAdmin, { link: both, chain, now: at }).role, "admin");
-  assert.equal(verifySpaceUnlink(byAdmin, { link: both, now: at }).reason, "not-link-party", "the admin role needs the chain");
+  assert.equal(verifySpaceUnlink(byAdmin, { link: both, now: at }).reason, "chain-required", "RT-F1: the chain is required (it was optional)");
   assert.throws(() => sealSpaceUnlink({ keychain: third, link: both, chain, now: at }), code("NOT_LINK_PARTY"));
   // A third key signing an unlink that claims to be the owner's.
   const claim = sealUuaidEnvelope({ ...byOwner.payload }, third, "k");
-  assert.equal(verifySpaceUnlink(claim, { link: both, now: at }).reason, "revoker-did-not-sign", "SPACE-UNLINK-forged-revoker");
+  assert.equal(verifySpaceUnlink(claim, { link: both, chain, now: at }).reason, "revoker-did-not-sign", "SPACE-UNLINK-forged-revoker");
   const other = linked().both;
-  assert.equal(verifySpaceUnlink(byOwner, { link: other, now: at }).reason, "link-mismatch");
-  assert.equal(verifySpaceUnlink(byOwner, { link: both, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "expired");
+  assert.equal(verifySpaceUnlink(byOwner, { link: other, chain, now: at }).reason, "link-mismatch");
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: () => NOW + SPACE_LINK_MAX_AGE_MS + 1 }).reason, "expired");
   assert.equal(verifySpaceLink(byOwner, { chain, now: at }).reason, "wrong-ctx", "an unlink is never a link");
+});
+
+// ---- RedTeam review of f73ff1ec (F1-F4): each finding has one named test, red on f73ff1ec and green after ----
+
+// RT-F1: a space that changes after a link is made. The link names version 2; the chain then gains version 3.
+function growingSpace() {
+  const admin = key(), member = key(), owner = key();
+  const home = mkdtempSync(join(tmpdir(), "ac-grow-")); const store = new RosterStore(home);
+  const invite = (groupId) => { const m = key(); return adminChange({ store, mailbox: null, keychain: admin, groupId, action: "invite", opts: { member: { uuaid: m._identity.uuaid, key: m._identity.publicKeyHex } } }); };
+  try {
+    const { rec } = adminCreate({ store, mailbox: null, keychain: admin, name: "growing room", members: [{ uuaid: member._identity.uuaid, key: member._identity.publicKeyHex }] });
+    const chainV2 = structuredClone(invite(rec.id).rec.chain);
+    const chainV3 = structuredClone(invite(rec.id).rec.chain);
+    return { admin, owner, chainV2, chainV3 };
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test("RT-F1: verifySpaceUnlink requires the chain and verifies the link it names; an old real link stays revocable", () => {
+  const { admin, owner, third: attacker, chain, both } = linked();
+  // p1: the attacker hand-makes a link (same space and repository, owner = attacker) with ZERO signatures, and unlinks it.
+  const fp = { ...both.payload, owner: attacker._identity.uuaid, nonce: "N".repeat(24) };
+  const fake = { payload: fp, payloadHash: contentHash(fp), signatures: [] };
+  const unlink = sealSpaceUnlink({ keychain: attacker, link: fake, now: at });
+  assert.deepEqual(verifySpaceUnlink(unlink, { link: fake, chain, now: at }), { ok: false, reason: "link-bad-signatures" }, "RT-F1-forged-unsigned-link-refused");
+  // The same forged link signed by the attacker alone: the space admin did not sign it.
+  const selfSigned = resign(fp, attacker);
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: attacker, link: selfSigned, now: at }), { link: selfSigned, chain, now: at }).reason, "link-admin-did-not-sign", "RT-F1-attacker-signed-link-refused");
+  // p1: a link under another ctx and aud.
+  const wp = { ...fp, ctx: "uuaid-agora/community.post/1", aud: "http://127.0.0.1:9" };
+  const wl = { payload: wp, payloadHash: contentHash(wp), signatures: [] };
+  const u2 = sealUuaidEnvelope({ ...unlink.payload, link: wl.payloadHash }, attacker, "k");
+  assert.deepEqual(verifySpaceUnlink(u2, { link: wl, chain, now: at }), { ok: false, reason: "link-wrong-ctx" }, "RT-F1-wrong-ctx-link-refused");
+  // A real link made for another Agora (aud) does not verify here.
+  const elsewhere = "https://other.example";
+  const away = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, aud: elsewhere, now: at }), keychain: owner, chain, aud: elsewhere, now: at });
+  assert.deepEqual(verifySpaceUnlink(sealSpaceUnlink({ keychain: owner, link: away, now: at }), { link: away, chain, now: at }), { ok: false, reason: "link-wrong-aud" }, "RT-F1-wrong-aud-link-refused");
+  // The chain is required: without it, even the owner's own unlink of a real link is refused.
+  const byOwner = sealSpaceUnlink({ keychain: owner, link: both, now: at });
+  assert.equal(verifySpaceUnlink(byOwner, { link: both, now: at }).reason, "chain-required", "RT-F1-chain-required");
+  // "Never throws": a link payload with a non-integer number, and a clock that is not a function.
+  const H = "0x" + "ab".repeat(32);
+  const u4 = sealUuaidEnvelope({ ...byOwner.payload, link: H }, owner, "k");
+  let got;
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(u4, { link: { payload: { ...both.payload, n: 1.5 }, payloadHash: H, signatures: both.signatures }, chain, now: at }); }, "RT-F1-never-throws");
+  assert.deepEqual(got, { ok: false, reason: "link-not-json" }, "RT-F1-never-throws");
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(byOwner, { link: { payload: { n: 1.5 }, payloadHash: "0x" + "0".repeat(64) }, chain, now: at }); }, "RT-F1-never-throws");
+  assert.equal(got.ok, false);
+  assert.doesNotThrow(() => { got = verifySpaceUnlink(byOwner, { link: both, chain, now: null }); }, "RT-F1-never-throws");
+  assert.deepEqual(got, { ok: false, reason: "unverifiable" }, "RT-F1-never-throws");
+  // An old REAL link (made over two years ago, long expired) stays revocable, by its owner and by the admin.
+  const OLD = Date.parse("2024-06-01T12:00:00.000Z");
+  const old = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: admin, chain, repository: REPO, owner: owner._identity.uuaid, now: () => OLD }), keychain: owner, chain, now: () => OLD });
+  assert.equal(verifySpaceLink(old, { chain, now: at }).reason, "expired", "the link itself is long expired");
+  assert.deepEqual(verifySpaceUnlink(sealSpaceUnlink({ keychain: owner, link: old, now: at }), { link: old, chain, now: at }),
+    { ok: true, link: old.payloadHash, space: old.payload.space, repository: REPO, revoker: owner._identity.uuaid, role: "owner" }, "RT-F1-old-link-revocable");
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: admin, link: old, chain, now: at }), { link: old, chain, now: at }).role, "admin", "RT-F1-old-link-revocable");
+  // ...also after the space has changed: the link names version 2, and the chain is now at version 3.
+  const g = growingSpace();
+  const linkV2 = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: g.chainV2, repository: REPO, owner: g.owner._identity.uuaid, now: () => OLD }), keychain: g.owner, chain: g.chainV2, now: () => OLD });
+  assert.equal(g.chainV3.length, 3); assert.equal(linkV2.payload.manifest.version, 2);
+  assert.equal(verifySpaceLink(linkV2, { chain: g.chainV3, now: () => OLD }).reason, "not-head-manifest", "a fresh link must name the head");
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: g.owner, link: linkV2, now: at }), { link: linkV2, chain: g.chainV3, now: at }).ok, true, "RT-F1-old-link-revocable-after-space-changed");
+  // A link that names a version-2 manifest from another branch of the same space is refused.
+  const fork = forkAtGenesis({ admin: g.admin, genesis: g.chainV3[0], alsoInvite: key() });
+  const forked = countersignSpaceLink({ envelope: sealSpaceLink({ keychain: g.admin, chain: fork, repository: REPO, owner: g.owner._identity.uuaid, now: at }), keychain: g.owner, chain: fork, now: at });
+  assert.equal(verifySpaceUnlink(sealSpaceUnlink({ keychain: g.owner, link: forked, now: at }), { link: forked, chain: g.chainV3, now: at }).reason, "link-not-head-manifest", "RT-F1-link-from-another-branch-refused");
+});
+
+test("RT-F2: countersignUuaidEnvelope refuses a ctx with its own path and duplicate field names; an allowed ctx still countersigns", () => {
+  const { member: victim, third: attacker, chain } = linked(); const spy = spyOn(victim); const AUD = "https://api.uuaid.org";
+  // p2 (a): a space link that expired in 2020, names the attacker as owner, and that no space admin signed.
+  const lp = buildSpaceLinkPayload({ repository: "repo:x", owner: attacker._identity.uuaid, chain, now: () => Date.parse("2020-01-01T00:00:00.000Z") });
+  const stale = sealUuaidEnvelope(lp, attacker, "k");
+  assert.equal(verifySpaceLink(stale, { chain }).reason, "expired");
+  assert.throws(() => countersignUuaidEnvelope(stale, spy, "k", { ctx: SPACE_LINK_CTX, fields: [...SPACE_LINK_FIELDS] }), code("ENVELOPE"), "RT-F2-stale-space-link-refused");
+  // Every ctx with its own path in this module, and the key binding, is refused.
+  for (const ctx of [AGORA_CTX.KEY_BIND, AGORA_CTX.CAPABILITY, SPACE_LINK_CTX, SPACE_UNLINK_CTX, ...AGORA_AGENT_ACTIONS.map((a) => `uuaid-agora/${a}/1`)]) {
+    const env = sealUuaidEnvelope({ ctx, aud: AUD }, attacker, "k");
+    assert.throws(() => countersignUuaidEnvelope(env, spy, "k", { ctx, fields: ["aud", "ctx"] }), code("ENVELOPE"), `RT-F2-own-path-refused ${ctx}`);
+  }
+  // p2 (b): a name listed twice in `fields` let one unlisted key through. An allowed ctx, so only the fields check is in play.
+  const rec = { ctx: AGORA_CTX.REPOSITORY_STAR, aud: AUD, agent_uuaid: attacker._identity.uuaid, repository: REPO, evil: "x" };
+  const dup = ["agent_uuaid", "aud", "ctx", "repository", "ctx"];
+  const evil = sealUuaidEnvelope(rec, attacker, "k");
+  assert.throws(() => countersignUuaidEnvelope(evil, spy, "k", { ctx: rec.ctx, fields: dup }), code("ENVELOPE"), "RT-F2-duplicate-field-refused");
+  assert.equal(verifyAgoraEnvelope(evil, { ctx: rec.ctx, fields: dup }).reason, "bad-fields", "RT-F2-duplicate-field-refused");
+  assert.equal(spy.signed, 0, "nothing signed");
+  // Positive control: an allowed ctx with its exact fields still countersigns.
+  const { evil: _evil, ...clean } = rec; const fields = ["agent_uuaid", "aud", "ctx", "repository"];
+  const cs = countersignUuaidEnvelope(sealUuaidEnvelope(clean, attacker, "k"), spy, "k", { ctx: rec.ctx, fields });
+  assert.equal(cs.signatures.length, 2, "RT-F2-allowed-ctx-countersigns"); assert.equal(spy.signed, 1);
+  assert.equal(verifyAgoraEnvelope(cs, { ctx: rec.ctx, fields }).signers.length, 2, "RT-F2-allowed-ctx-countersigns");
+});
+
+test("RT-F3: a write path with a dot segment is refused before any request; a normal path still works", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "..", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  await assert.rejects(c.joinCommunity({ source: "..", slug: "..", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  await assert.rejects(c.joinCommunity({ source: "agentnet", slug: ".", sourceId: "1" }), code("PATH"), "RT-F3-slug-dotdot-refused");
+  for (const path of ["/agentnet/x/../agents/y/registration", "/agentnet/%2e%2e/agents/x/registration", "/agentnet/%2E%2e/x", "/agentnet/.%2e/x", "/agentnet/%2e/entries", "/agentnet/./entries", "/agora/repositories/../../agents/x"]) {
+    await assert.rejects(c.write({ path, action: "community.post", audience: "community", target: "community:a:1", fields: {} }), code("PATH"), `RT-F3-dot-segment-refused ${path}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-F3-no-request-sent");
+  // Positive control: a normal path, and a slug that merely contains dots, still work.
+  await c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  await c.joinCommunity({ source: "agentnet", slug: "a..b", sourceId: "2" });
+  assert.deepEqual(stub.seen.map((x) => x.url), ["/agentnet/capabilities/challenge", "/agentnet/capabilities", "/agentnet/communities/agentnet/s/membership",
+    "/agentnet/capabilities/challenge", "/agentnet/capabilities", "/agentnet/communities/agentnet/a..b/membership"], "RT-F3-normal-path-works");
+});
+
+test("RT-F4: a 2xx answer that echoes the partner key is returned with the key redacted, nested and in names too", async (t) => {
+  const k = key(); let raw = "";
+  const server = createServer(async (req, res) => {
+    let b = ""; for await (const c of req) b += c; const body = b ? JSON.parse(b) : {};
+    res.writeHead(200, { "content-type": "application/json" });
+    if (req.url === "/agentnet/capabilities/challenge") return res.end(JSON.stringify(goodChallenge(body, new Date())));
+    if (req.url === "/agentnet/capabilities") { const p = body.payload; return res.end(JSON.stringify({ capability: "cap-1", action: p.action, audience: p.audience, target: p.target, expires_at: p.expires_at })); }
+    const auth = req.headers.authorization ?? "";
+    const answer = JSON.stringify({ ok: true, echoedAuthorization: auth, note: `your key is ${auth.slice(7)}`, nested: { deep: [{ k: PARTNER }, [PARTNER, 1, null]] }, [PARTNER]: "the key as a name" });
+    raw = `${answer.slice(0, -1)},"escaped":"\\u0070${PARTNER.slice(1)}","__proto__":{"polluted":true}}`; // "p" is "p": the raw text hides it
+    res.end(raw);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r)); t.after(() => server.close());
+  const r = await client(k, `http://127.0.0.1:${server.address().port}`).joinCommunity({ source: "agentnet", slug: "s", sourceId: "42" });
+  assert.ok(raw.includes(PARTNER) && raw.includes('"escaped":"\\u0070'), "the server did echo the key");
+  assert.equal(JSON.stringify(r).includes(PARTNER), false, "RT-F4-key-never-returned");
+  assert.equal(r.result.echoedAuthorization, "Bearer [redacted]", "RT-F4-key-never-returned"); assert.equal(r.result.note, "your key is [redacted]");
+  assert.deepEqual(r.result.nested, { deep: [{ k: "[redacted]" }, ["[redacted]", 1, null]] }, "RT-F4-key-never-returned");
+  assert.equal(r.result["[redacted]"], "the key as a name"); assert.equal(r.result.escaped, "[redacted]");
+  assert.equal(Object.getPrototypeOf(r.result), Object.prototype); assert.equal(Object.hasOwn(r.result, "__proto__"), true); assert.equal({}.polluted, undefined);
 });

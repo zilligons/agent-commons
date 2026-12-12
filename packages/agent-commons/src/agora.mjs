@@ -45,6 +45,7 @@ import { isStrictEd25519PublicKey, Keychain } from "./vendor/pillar/identity/key
 import { keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
 import { IDENTITY_AUTH_HEADER, signIdentityRequestWithKeychain } from "./identity-request.mjs";
 import { verifySpaceChain, SPACE_CHAIN_MAX_VERSIONS } from "./spaces/driver.mjs";
+import { own, ownOptions } from "./own.mjs";
 
 export const IDENTITY_BINDING_TYPE = "uuaid.identity.binding.v1";
 export const AGORA_AUDIENCE_DEFAULT = "https://api.uuaid.org";
@@ -187,18 +188,11 @@ export function sealUuaidEnvelope(payload, keychain, keyId, options = {}) {
  * S2 (RedTeam review of dd5f758) and E1 (Lead, e4121bf): every option bag in this module (verifiers, countersigners,
  * signers, the Agora client and publisher) reads each option from the caller's OWN properties only. A destructuring default reads through the prototype chain, so with a polluted Object.prototype an omitted
  * option (now, maxAgeMs, aud, chain, maxSignatures, ...) would come from the attacker and could switch a check off.
- * An own value of undefined gives the default, as a default parameter does. The result has no prototype.
+ * An own value of undefined gives the default, as a default parameter does. own() and ownOptions() are in ./own.mjs
+ * since 1.1.1, shared with the rest of the package (Lead ruling R2).
  */
-/** E1: the caller's OWN property `k` of `o` (an object), or undefined. Never read through the prototype chain. */
-function own(o, k) { return o !== null && (typeof o === "object" || typeof o === "function") && Object.hasOwn(o, k) ? o[k] : undefined; }
 /** E1: every verifySpaceChain call here passes its limit explicitly, so the limit is never read from Object.prototype. */
 function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }
-function ownOptions(options, defaults) {
-  const out = Object.create(null);
-  const given = options !== null && typeof options === "object";
-  for (const k of Object.keys(defaults)) out[k] = given && Object.hasOwn(options, k) && options[k] !== undefined ? options[k] : defaults[k];
-  return out;
-}
 
 /**
  * F2 (RedTeam review of f73ff1ec): the ctxs the generic countersigner refuses, because each has its own path here or

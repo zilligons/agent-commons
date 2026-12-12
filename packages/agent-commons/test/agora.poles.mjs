@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 const source = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "agora-poles-"));
 const replace = (text, before, after) => { if (text.split(before).length !== 2) throw new Error(`Mutation target must be unique: ${before}`); return text.replace(before, after); };
-const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs", PROFILES = "src/profiles.mjs";
+const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs", PROFILES = "src/profiles.mjs", OWN = "src/own.mjs", DRIVER = "src/spaces/driver.mjs";
 
 // [name, named test(s) that must fail, mutation, file]
 const mutations = [
@@ -132,7 +132,7 @@ const mutations = [
   ["RT-S2-countersign-options-implicit", "RT-S2:", "RT-S2-countersignSpaceLink",
     (t) => replace(t, "requireOwner: false, atLinkManifest: false, allowExpired: false })", "requireOwner: false })"), AGORA],
   ["RT-S2-options-read-inherited", "RT-S2:", "RT-S2-option now",
-    (t) => replace(t, "given && Object.hasOwn(options, k) && options[k] !== undefined", "given && options[k] !== undefined"), AGORA],
+    (t) => replace(t, "given && Object.hasOwn(options, k) && options[k] !== undefined", "given && options[k] !== undefined"), OWN], // ./own.mjs since 1.1.1
   ["RT-S3-stray-percent-sent", "RT-S3:", "RT-S3-stray-percent-refused",
     (t) => replace(t, "if (STRAY_PERCENT.test(raw)) return", "if (false) return"), AGORA],
   // Lead E1/E2 (e4121bf): each new own-property guard must also be load-bearing
@@ -152,8 +152,11 @@ const mutations = [
     (t) => replace(t, "const { keychain, auth, registryUuaid, partnerKeyEnv, env, now, timeoutMs } = o;", "const { keychain, auth, registryUuaid, partnerKeyEnv, now, timeoutMs } = o; const env = options.env ?? o.env;"), AGORA],
   ["RT-E2-client-partnerKeyEnv-inherited", "RT-E2:", "RT-E2-partnerKeyEnv-not-inherited",
     (t) => replace(t, "const { keychain, auth, registryUuaid, partnerKeyEnv, env, now, timeoutMs } = o;", "const { keychain, auth, registryUuaid, env, now, timeoutMs } = o; const partnerKeyEnv = options.partnerKeyEnv ?? o.partnerKeyEnv;"), AGORA],
-  ["RT-E4-chain-cap-inherited", "RT-E4:", "RT-E4-chain-cap-not-inherited",
-    (t) => replace(t, "function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }", "function spaceChainOf(chain) { return verifySpaceChain(chain); }"), AGORA],
+  // 1.1.1: verifySpaceChain reads maxVersions own-only too (RedTeam T2), so this pole also reverts that read, to show
+  // that this module's explicit limit still holds alone. A pole may give a list of [file, mutation] pairs.
+  ["RT-E4-chain-cap-inherited", "RT-E4:", "RT-E4-chain-cap-not-inherited", [
+    [AGORA, (t) => replace(t, "function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }", "function spaceChainOf(chain) { return verifySpaceChain(chain); }")],
+    [DRIVER, (t) => replace(t, "const { maxVersions } = ownOptions(options, { maxVersions: SPACE_CHAIN_MAX_VERSIONS });", "const { maxVersions = SPACE_CHAIN_MAX_VERSIONS } = options ?? {};")]], null],
   // RedTeam U1 (cdc9585) and the Lead's commit F conditions: the guard, its symbol branch, its per-request placement, and fix (a)
   ["RT-U1-guard-removed", "RT-U1:", "RT-U1-polluted-prototype-refused",
     (t) => replace(t, "  assertCleanObjectPrototype(); // U1: right before each request, synchronously with it\n", ""), AGORA],
@@ -203,7 +206,7 @@ function run(name, target, anchor, mutate, file) {
   cpSync(join(source, "package.json"), join(root, "package.json"));
   symlinkSync(join(source, "node_modules"), join(root, "node_modules"), "dir"); // the real installed dependencies, unmutated
   mkdirSync(join(root, "test")); cpSync(join(source, "test/agora.test.mjs"), join(root, "test/agora.test.mjs"));
-  if (mutate) { const path = join(root, file); writeFileSync(path, mutate(readFileSync(path, "utf8"))); }
+  for (const [f, m] of !mutate ? [] : Array.isArray(mutate) ? mutate : [[file, mutate]]) { const path = join(root, f); writeFileSync(path, m(readFileSync(path, "utf8"))); }
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "test/agora.test.mjs"], { cwd: root, encoding: "utf8", timeout: 60000 });
   const count = (label) => Number(result.stdout.match(new RegExp(`# ${label} (\\d+)`))?.[1] ?? 0);
   writeFileSync(join(root, "result.log"), result.stdout + result.stderr);

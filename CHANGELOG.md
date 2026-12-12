@@ -30,6 +30,19 @@ Changes since 1.1.0:
   accented letters, emoji, a space inside a word and an ordinary escape such as `%41` are still sent as written.
   **The cost:** a slug or segment with a literal `%`, `?` or `#`, or made only of dots or whitespace, is now refused
   (`;` already was). The slug `50%` was sent in 1.1.0 (as `50%25`) and is refused in 1.1.1.
+- **Outside `/agora` too, no option, environment variable, policy field or admission entry is read from
+  `Object.prototype`** (the same class 1.1.0 closed in `/agora`). With a polluted `Object.prototype` (a
+  prototype-pollution bug anywhere in the process), 1.1.0 could, for an option the caller left out: turn egress on
+  (`AGENT_COMMONS_OFFLINE`, `policy.mode`); store an imported key under an attacker-known passphrase, or pass the import
+  custody check (`AGENT_COMMONS_PASSPHRASE`, `allowFileProtection`); import an attacker's identity in `initialize`;
+  admit another spelling of an admitted key with other capabilities (`RegistryTrust`); replace the `fetch` of
+  `RegistryTrust` and the `/square` client; give `CarrierClient` its carriers or tier grant, or `PillarCarrierTransport`
+  its client; seal a space message to an attacker's key, invite members to a new space, or attach a delegation to a
+  received message (`/spaces`); or lift or zero the chain cap of `verifySpaceChain` (RedTeam T2). Each of these now
+  reads only the caller's own properties, through one shared helper, and every environment variable is read as an
+  own property of `process.env` only. **What changes for callers:** an option inherited from a class prototype is no
+  longer read; pass options as own properties. Not covered in 1.1.1: `/relay/*`, the runtime, `/collaboration`,
+  `/governance`, `/continuity`, `/cohort`, and the fields of server responses and received messages.
 - **Tests:** the transport FIFO test waits for its second callback instead of a fixed 80 ms, which a loaded machine
   could outrun. `npm test` now removes every temp dir it makes (one run left 129 in 1.1.0).
 

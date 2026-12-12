@@ -7,6 +7,7 @@ import { createProfile } from "./profiles.mjs";
 import { CommonsStore } from "./store.mjs";
 import { AgentCommons } from "./runtime.mjs";
 import { mintNamespace, RUNTIME_UUAID_NAMESPACE, keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
+import { envValue, ownOptions } from "./own.mjs";
 
 export const CAPABILITIES=["commons:message","commons:relay","commons:evolve","commons:contribute","commons:recover"];
 export function homePath(path){return resolve(path??join(homedir(),".agent-commons"))}
@@ -19,7 +20,10 @@ function assertImportedIdentity(identity){
   try{if(identity.privateKey instanceof KeyObject&&identity.privateKey.type==="private"&&identity.privateKey.asymmetricKeyType==="ed25519")derived=Buffer.from(createPublicKey(identity.privateKey).export({format:"jwk"}).x,"base64url").toString("hex")}catch{derived=null}
   if(derived===null||derived!==identity.publicKeyHex||!keyBindsAgentUuaid(identity.uuaid,identity.publicKeyHex))throw new Error("Imported identity must be a loaded Ed25519 agent key whose uuaid binds it (foundation, pillar or agentnet); the home was not created");
 }
-export function initialize({home,target="local",name="Agent Commons",identity:importedIdentity}={}){
+// 1.1.1 (Lead ruling R2): the options and AGENT_COMMONS_PASSPHRASE are read as OWN properties only. A polluted
+// Object.prototype cannot choose the home, the target, the name, an imported identity, or the passphrase.
+export function initialize(options){
+  let {home,target,name,identity:importedIdentity}=ownOptions(options,{home:undefined,target:"local",name:"Agent Commons",identity:undefined});
   const imported=importedIdentity!==undefined&&importedIdentity!==null;
   if(imported)assertImportedIdentity(importedIdentity);
   home=homePath(home);mkdirSync(home,{recursive:true,mode:0o700});
@@ -28,8 +32,9 @@ export function initialize({home,target="local",name="Agent Commons",identity:im
   // the production-domain spelling confirmed by the owner.
   if(target==="zilligons.com")target="zilligon.com";
   if(!["local","agentnet.chat","zilligon.com"].includes(target))throw new Error("Supported deployment targets: local, agentnet.chat, zilligon.com");
-  const passphrase=process.env.AGENT_COMMONS_PASSPHRASE??randomBytes(32).toString("base64url");
-  if(!process.env.AGENT_COMMONS_PASSPHRASE)writeFileSync(join(home,"local-secret"),passphrase,{mode:0o600});
+  const envPassphrase=envValue("AGENT_COMMONS_PASSPHRASE");
+  const passphrase=envPassphrase??randomBytes(32).toString("base64url");
+  if(!envPassphrase)writeFileSync(join(home,"local-secret"),passphrase,{mode:0o600});
   const keychain=new Keychain(join(home,"identity.json"));keychain.save(imported?importedIdentity:Keychain.generate({uuaidNamespace:mintNamespace(RUNTIME_UUAID_NAMESPACE)}),{passphrase});
   const identity=keychain.publicView();
   const config={version:1,name,target,role:"host",carriers:[],policy:{mode:"local",offline:true,registryUrl:"https://api.uuaid.org",authorityUrl:"https://authority.iaaso.org",standardPins:{},blocked:[],agents:{[identity.uuaid]:{kind:"agent",publicKey:identity.publicKeyHex,capabilities:CAPABILITIES}}}};
@@ -38,12 +43,12 @@ export function initialize({home,target="local",name="Agent Commons",identity:im
   const template=JSON.parse(readFileSync(new URL(`../profiles/${target==="local"?"local":target}.json`,import.meta.url),"utf8"));
   const profile=createProfile(template);
   const runtime=new AgentCommons({keychain,store,policy:config.policy});runtime.addProfile(profile);store.close();
-  return {home,identity,target,profileId:profile.id,registryRegistration:"not-performed",certified:false,keyProtection:process.env.AGENT_COMMONS_PASSPHRASE?"environment-passphrase":"file-permissions-with-colocated-local-secret",identitySource:imported?"imported":"generated"};
+  return {home,identity,target,profileId:profile.id,registryRegistration:"not-performed",certified:false,keyProtection:envPassphrase?"environment-passphrase":"file-permissions-with-colocated-local-secret",identitySource:imported?"imported":"generated"};
 }
 export function loadRuntime(home){
   home=homePath(home);
   const config=JSON.parse(readFileSync(join(home,"config.json"),"utf8"));
-  const passphrase=process.env.AGENT_COMMONS_PASSPHRASE??readFileSync(join(home,"local-secret"),"utf8");
+  const passphrase=envValue("AGENT_COMMONS_PASSPHRASE")??readFileSync(join(home,"local-secret"),"utf8");
   const keychain=new Keychain(join(home,"identity.json"));keychain.load({passphrase});
   const store=new CommonsStore(join(home,"commons.db"));
   return {home,config,keychain,store,runtime:new AgentCommons({keychain,store,policy:config.policy,carriers:config.carriers})};

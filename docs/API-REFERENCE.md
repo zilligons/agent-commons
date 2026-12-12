@@ -42,6 +42,19 @@ In 1.0.1 every runtime export of a typed subpath is also declared. That includes
 option of `createSquareServer` (`/square`), `assertJSON` and `validateLexicon` (`/profiles`), and `DEFAULT_LIMITS`
 and `assertWithinLimits` (`/continuity`).
 
+Since 1.1.1, outside `/agora` too (which has done so since 1.1.0), these read an option only when it is an OWN property
+of the object the caller passes: the offline check behind every egress gate, `initialize`, `loadRuntime`,
+`initializeFromKeychain`, `loadImportIdentity`, `RegistryTrust` and `TrustError` (`/trust`), `CarrierClient` (`/pillar`, which hands the
+vendored client a copy of the caller's own properties), `MemoryLoopbackTransport` and `PillarCarrierTransport`
+(`/transport`), the `/square` client, and `verifySpaceChain`, `createGroupReceiver`, `judgeReceived`,
+`judgeEnvelope` and `SpaceDriver` (`/spaces`). An option inherited from a class prototype or from `Object.prototype`
+is unset and gets its default. The same holds for the policy fields and admission entries that `RegistryTrust`,
+the offline check and `SpaceDriver` read, and for every environment variable the package reads (`AGENT_COMMONS_OFFLINE`,
+`AGENT_COMMONS_PASSPHRASE`, the import passphrase variable, the Agora partner key): only an own property of
+`process.env`, that is, a real environment variable, counts. Not covered in 1.1.1: `/relay/*`, `AgentCommons` and
+the runtime, `/collaboration`, `/governance`, `/continuity`, `/cohort`, and the fields of server responses and
+received messages.
+
 ## `@uuaid/agent-commons`
 
 The root export has 66 names. It re-exports `/transport`, `/channels` and `/governance-scope`, and parts of

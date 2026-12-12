@@ -12,6 +12,7 @@ import { createDecipheriv, createPrivateKey, createPublicKey, scryptSync } from 
 import { Keychain, localIdFromKey } from "./pillar.mjs";
 import { homePath, initialize } from "./config.mjs";
 import { SELF_CERTIFYING_NAMESPACES, keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
+import { envValue, ownOptions } from "./own.mjs";
 
 // The Pillar CLI reads its keychain passphrase from PILLAR_PASSPHRASE and uses ""
 // when it is unset (bin/pillar.mjs: `process.env.PILLAR_PASSPHRASE ?? ""`).
@@ -106,7 +107,8 @@ function openSource(path, blob, passphrase) {
  * { uuaid, publicKey, privateKey, publicKeyHex, createdAt }; the private key is
  * only ever a KeyObject.
  */
-export function loadImportIdentity({ sourceKeychainPath, sourcePassphrase = "" } = {}) {
+export function loadImportIdentity(options) {
+  const { sourceKeychainPath, sourcePassphrase } = ownOptions(options, { sourceKeychainPath: undefined, sourcePassphrase: "" }); // 1.1.1 (R2)
   if (typeof sourceKeychainPath !== "string" || sourceKeychainPath === "") throw importError("IMPORT_SOURCE_MISSING", "sourceKeychainPath is required");
   if (typeof sourcePassphrase !== "string") throw importError("IMPORT_PASSPHRASE", "sourcePassphrase must be a string");
   const path = resolve(sourceKeychainPath);
@@ -123,18 +125,22 @@ export function loadImportIdentity({ sourceKeychainPath, sourcePassphrase = "" }
 
 /**
  * Create an Agent Commons home that uses an existing Pillar keychain's identity.
- * The source passphrase is read from process.env[passphraseEnv] (default
- * PILLAR_PASSPHRASE, as the Pillar CLI does; unset means ""), never from argv.
+ * The source passphrase is read from the environment variable named passphraseEnv
+ * (default PILLAR_PASSPHRASE, as the Pillar CLI does; unset means ""), as an own
+ * property of process.env only (1.1.1), never from argv.
  * The new home's own key protection is unchanged: AGENT_COMMONS_PASSPHRASE, or a
  * colocated local-secret file.
  */
-export function initializeFromKeychain({ home, target = "local", name = "Agent Commons", sourceKeychainPath, passphraseEnv = DEFAULT_IMPORT_PASSPHRASE_ENV, allowFileProtection = false } = {}) {
+// 1.1.1 (Lead ruling R2): the options and both environment variables are read as OWN properties only. So a polluted
+// Object.prototype can neither set allowFileProtection nor stand in for AGENT_COMMONS_PASSPHRASE in the custody check.
+export function initializeFromKeychain(options) {
+  const { home, target, name, sourceKeychainPath, passphraseEnv, allowFileProtection } = ownOptions(options, { home: undefined, target: "local", name: "Agent Commons", sourceKeychainPath: undefined, passphraseEnv: DEFAULT_IMPORT_PASSPHRASE_ENV, allowFileProtection: false });
   if (typeof passphraseEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(passphraseEnv)) throw importError("IMPORT_PASSPHRASE", "passphraseEnv must be an environment variable name; nothing was written");
   const resolvedHome = homePath(home);
   if (existsSync(join(resolvedHome, "config.json")) || existsSync(join(resolvedHome, "identity.json"))) {
     throw importError("IMPORT_HOME_EXISTS", `Home already initialized or contains an identity at ${resolvedHome}; existing identity was not overwritten and nothing was imported`);
   }
-  const sourcePassphrase = process.env[passphraseEnv] ?? "";
+  const sourcePassphrase = envValue(passphraseEnv) ?? "";
   let identity;
   try {
     identity = loadImportIdentity({ sourceKeychainPath, sourcePassphrase });
@@ -145,7 +151,7 @@ export function initializeFromKeychain({ home, target = "local", name = "Agent C
   // Custody (RedTeam Q3, holder gap 4): a passphrase-protected key must not silently become a file-permission-only
   // copy. Without AGENT_COMMONS_PASSPHRASE the import is refused unless the caller explicitly accepts the downgrade.
   // Checked before initialize(), so a refusal leaves no home behind.
-  const downgrade = sourcePassphrase !== "" && !process.env.AGENT_COMMONS_PASSPHRASE;
+  const downgrade = sourcePassphrase !== "" && !envValue("AGENT_COMMONS_PASSPHRASE");
   if (downgrade && allowFileProtection !== true) {
     throw importError("IMPORT_PROTECTION_DOWNGRADE", "the source key is passphrase-protected; set AGENT_COMMONS_PASSPHRASE so the imported copy stays passphrase-protected, or pass --allow-file-protection to accept file-permission protection with a colocated local-secret file; the Agent Commons home was not created");
   }

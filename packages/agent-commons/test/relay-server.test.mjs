@@ -19,6 +19,7 @@ import { startRelay, checkStart, bindAllowed, StartRefused, FLEET_DISPATCH, SWEE
 import { FLEET_RECORD_TYPES } from "../src/relay/routes.mjs";
 import { IDENTITY_AUTH_HEADER, PRINCIPAL_HEADER, RELAY_TEST_AUD, RELAY_SIG_HEADER, signIdentityRequest, verifyRelayResponse } from "../src/relay/auth.mjs";
 import { handleMemberRecord } from "../src/relay/board.mjs";
+import { tempDir } from "./tmp-cleanup.mjs";
 import { setup, scratch, keySeedHex, mint, decision, coauthor, seatMessage, declareCoauthor, laneD0, promoteC1, taskArgs, PATCH, T0, HOUR, MIN } from "./relay-fixtures.mjs";
 
 const SERVER = fileURLToPath(new URL("../src/relay/server.mjs", import.meta.url));
@@ -27,7 +28,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const PROD_AUD = "https://commons.example.org";
 
 function testDir(at = T0) {
-  const dir = mkdtempSync(join(TMP, "relay-l1-tm-"));
+  const dir = tempDir(join(TMP, "relay-l1-tm-"));
   writeFileSync(join(dir, "clock"), `${at}\n`, { mode: 0o600 });
   return dir;
 }
@@ -123,7 +124,7 @@ test("O12 item 2: the test directory must be absolute, symlink-free, private to 
   const open = testDir();
   chmodSync(open, 0o770);
   await assert.rejects(start(open), /private directory/, "group-writable");
-  const link = join(mkdtempSync(join(TMP, "relay-l1-ln-")), "tm");
+  const link = join(tempDir(join(TMP, "relay-l1-ln-")), "tm");
   symlinkSync(testDir(), link);
   await assert.rejects(start(link), /private directory|symlink/, "a symlinked directory");
   await assert.rejects(start("relative/dir"), /absolute/);

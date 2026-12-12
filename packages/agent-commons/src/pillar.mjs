@@ -3,6 +3,7 @@
 // @uuaid/pillar 2.2.0. Offline refusal happens before any vendored method runs.
 import { CarrierClient as VendoredCarrierClient } from "./vendor/pillar/net/carrier-client.mjs";
 import { isLoopbackUrl, isOffline } from "./offline.mjs";
+import { own, ownView } from "./own.mjs";
 
 export { Keychain, localIdFromKey } from "./vendor/pillar/identity/keychain.mjs";
 export { jcs } from "./vendor/pillar/identity/jcs.mjs";
@@ -23,37 +24,39 @@ function offlineError(url) {
   return error;
 }
 
+// 1.1.1 (Lead rulings R2, R3): the vendored client destructures its options, which reads through Object.prototype.
+// So it gets ownView(options), a copy of the caller's OWN properties with no prototype, and env is read as own too.
 export class CarrierClient extends VendoredCarrierClient {
   constructor(options = {}) {
-    super(options);
+    super(ownView(options));
     // Upstream pillar 2.2.0 does not store env. The package seam does.
-    this._offlineEnv = options.env ?? process.env;
+    this._offlineEnv = own(options, "env") ?? process.env;
   }
 
   async deliver(envelope, options) {
     const blocked = refusedCarrier(this.carriers, this._offlineEnv);
     if (blocked) throw offlineError(blocked);
-    return super.deliver(envelope, options);
+    return super.deliver(envelope, ownView(options));
   }
 
   async fetchInbox(base, options) {
     const blocked = refusedCarrier([base], this._offlineEnv);
     if (blocked) throw offlineError(blocked);
-    return super.fetchInbox(base, options);
+    return super.fetchInbox(base, ownView(options));
   }
 
   startPolling(options = {}) {
     const blocked = refusedCarrier(this.carriers, this._offlineEnv);
     if (blocked) {
       const error = offlineError(blocked);
-      options.onError?.(error, { carrier: blocked });
-      const cursors = { ...(options.cursors ?? {}) };
+      own(options, "onError")?.(error, { carrier: blocked });
+      const cursors = { ...(own(options, "cursors") ?? {}) };
       return {
         stop() {},
         cursors: () => ({ ...cursors }),
         done: Promise.resolve([]),
       };
     }
-    return super.startPolling(options);
+    return super.startPolling(ownView(options));
   }
 }

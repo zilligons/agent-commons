@@ -38,13 +38,15 @@
 //   - [D4] space link fields {ctx, aud, repository, owner, space, manifest{hash,version}, admin, created, not_after,
 //     nonce}, not_after <= created + 10 min; revocation is uuaid-agora/space.unlink/1 naming the link payloadHash.
 import { createHash, randomBytes } from "node:crypto";
-import { request as httpRequest, Agent as HttpAgent } from "node:http";
-import { request as httpsRequest, Agent as HttpsAgent } from "node:https";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { jcs } from "./vendor/pillar/identity/jcs.mjs";
 import { isStrictEd25519PublicKey, Keychain } from "./vendor/pillar/identity/keychain.mjs";
 import { keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
 import { IDENTITY_AUTH_HEADER, signIdentityRequestWithKeychain } from "./identity-request.mjs";
 import { verifySpaceChain, SPACE_CHAIN_MAX_VERSIONS } from "./spaces/driver.mjs";
+import { own, ownOptions } from "./own.mjs";
+import { ownAgent, prototypePollution } from "./request-guard.mjs";
 
 export const IDENTITY_BINDING_TYPE = "uuaid.identity.binding.v1";
 export const AGORA_AUDIENCE_DEFAULT = "https://api.uuaid.org";
@@ -187,18 +189,11 @@ export function sealUuaidEnvelope(payload, keychain, keyId, options = {}) {
  * S2 (RedTeam review of dd5f758) and E1 (Lead, e4121bf): every option bag in this module (verifiers, countersigners,
  * signers, the Agora client and publisher) reads each option from the caller's OWN properties only. A destructuring default reads through the prototype chain, so with a polluted Object.prototype an omitted
  * option (now, maxAgeMs, aud, chain, maxSignatures, ...) would come from the attacker and could switch a check off.
- * An own value of undefined gives the default, as a default parameter does. The result has no prototype.
+ * An own value of undefined gives the default, as a default parameter does. own() and ownOptions() are in ./own.mjs
+ * since 1.1.1, shared with the rest of the package (Lead ruling R2).
  */
-/** E1: the caller's OWN property `k` of `o` (an object), or undefined. Never read through the prototype chain. */
-function own(o, k) { return o !== null && (typeof o === "object" || typeof o === "function") && Object.hasOwn(o, k) ? o[k] : undefined; }
 /** E1: every verifySpaceChain call here passes its limit explicitly, so the limit is never read from Object.prototype. */
 function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }
-function ownOptions(options, defaults) {
-  const out = Object.create(null);
-  const given = options !== null && typeof options === "object";
-  for (const k of Object.keys(defaults)) out[k] = given && Object.hasOwn(options, k) && options[k] !== undefined ? options[k] : defaults[k];
-  return out;
-}
 
 /**
  * F2 (RedTeam review of f73ff1ec): the ctxs the generic countersigner refuses, because each has its own path here or
@@ -330,24 +325,14 @@ const POST_KINDS = new Set(["thought", "musing", "post", "reply"]); // agora.ts 
  * only the headers given here, never follows a redirect, and lets the size cap stop the read early.
  */
 /**
- * U1 (RedTeam review of a923dba): Node reads request options this module does not set (agent, createConnection, and
- * the socket and TLS options such as ca) through Object.prototype. Every request therefore uses this module's own agent,
- * whose own options name each of those as undefined, and passes its own createConnection (undefined). keepAlive is off:
- * each exchange opens and closes its own connection, and no environment proxy or globalAgent setting applies.
- */
-const agentOptions = () => ({ keepAlive: false, socket: undefined, secureContext: undefined, ca: undefined, cert: undefined, key: undefined, pfx: undefined, passphrase: undefined, session: undefined, pskCallback: undefined, lookup: undefined, createConnection: undefined });
-const AGORA_HTTP_AGENT = new HttpAgent(agentOptions()), AGORA_HTTPS_AGENT = new HttpsAgent(agentOptions());
-/** The own properties of a clean Object.prototype (ECMAScript, with Annex B), on every Node version this package supports. */
-const OBJECT_PROTOTYPE_OWN = Object.freeze(["constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString"]);
-/**
- * U1 (measured on Node 22.23.2 and 24.21.0): Node also reads options through Object.prototype on objects it builds
- * itself, for example the writev stream hook of the socket it opens, which no option passed here can shadow. So,
- * synchronously right before EACH request, the request is refused while Object.prototype has any own key (a string or a
- * symbol) beyond its standard ones. The error names only the number of keys, never a key, a value or the partner key.
+ * U1 and V2 (RedTeam): the own agent, the own createConnection and the Object.prototype check live in
+ * ./request-guard.mjs, which /relay/client shares (1.1.1, Lead ruling D2). The request is refused with
+ * POLLUTED_PROTOTYPE; the error names only how many properties were added or replaced, never a key, a value or the
+ * partner key.
  */
 function assertCleanObjectPrototype() {
-  const added = Reflect.ownKeys(Object.prototype).filter((k) => !OBJECT_PROTOTYPE_OWN.includes(k)).length;
-  if (added > 0) fail("POLLUTED_PROTOTYPE", `Object.prototype has ${added} added propert${added === 1 ? "y" : "ies"}; this Agora request was not sent`);
+  const what = prototypePollution();
+  if (what !== null) fail("POLLUTED_PROTOTYPE", `Object.prototype has ${what}; this Agora request was not sent`);
 }
 function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) {
   const url = new URL(path, origin);
@@ -355,7 +340,7 @@ function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) 
   const send = https ? httpsRequest : httpRequest;
   assertCleanObjectPrototype(); // U1: right before each request, synchronously with it
   return new Promise((resolve, reject) => {
-    const req = send(url, { method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) }, agent: https ? AGORA_HTTPS_AGENT : AGORA_HTTP_AGENT, createConnection: undefined }, (res) => {
+    const req = send(url, { method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) }, agent: ownAgent(https), createConnection: undefined }, (res) => {
       const chunks = []; let n = 0;
       res.on("data", (c) => { n += c.length; if (n > maxBytes) { res.destroy(); req.destroy(); reject(new AgoraError("RESPONSE_TOO_LARGE", "the Agora response is over the size cap", { status: res.statusCode })); } else chunks.push(c); });
       res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
@@ -375,21 +360,36 @@ const PATH_DECODE_ROUNDS = 3;
 const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/;
 /** S3: a "%" in a path as sent must start a two-hex-digit escape. */
 const STRAY_PERCENT = /%(?![0-9A-Fa-f]{2})/;
+/** 1.1.1 (Lead ruling R1): the invariants every form of a write-path segment must keep. */
+const DOTS_OR_WHITESPACE_ONLY = /^[.\s]*$/; // I1
+const SEPARATOR = /[/\\;?#]/; // I2
+const CONTROL_CHARACTER = /[\u0000-\u001F\u007F]/; // I3
+/** I1-I4 on one form of a segment and on its NFKC form; `decoded` is true for every form after the first decode. */
+function formProblem(form, decoded) {
+  for (const f of [form, form.normalize("NFKC")]) { // NFKC: U+FF0E, U+2024, U+FE52 become "."; U+FF0F "/"; U+FF1F "?"
+    if (DOTS_OR_WHITESPACE_ONLY.test(f)) return "a segment made only of dots or whitespace (as . or ..)";
+    if (SEPARATOR.test(f)) return "a / \\ ; ? or # in a segment";
+    if (CONTROL_CHARACTER.test(f)) return "a control character in a segment";
+    if (decoded && f.includes("%")) return "a % in a decoded segment (as from %25: a literal % or a double encoding)";
+  }
+  return null;
+}
 /**
  * R2 (RedTeam review of 1e769eb): a front proxy may decode %2F, %5C or a double-encoded dot before it routes, and some
- * servers read "..;" as "..". So each segment is decoded until it is stable (at most PATH_DECODE_ROUNDS times), and
- * refused when any form of it is "." or "..", or contains "/", "\" or ";". S3 (Lead, dd5f758): a malformed escape is
- * refused too: a "%" in the segment as sent that does not start a two-hex-digit escape, and an escape that does not
- * decode as UTF-8. (A literal "%" that decoding produces, as from "%25", is data, not an escape.) Returns what is
- * wrong, or null.
+ * servers read "..;" as "..". S3 (Lead, dd5f758): a malformed escape is refused: a "%" in the segment as sent that does
+ * not start a two-hex-digit escape, and an escape that does not decode as UTF-8. 1.1.1 (Lead ruling R1): a server may
+ * also apply NFKC, IIS-style %u decoding, or NUL, whitespace or "?" trimming. So the segment is refused by invariant,
+ * not by a list of bytes: each form of it (as sent, then after each decode, at most PATH_DECODE_ROUNDS) and the NFKC
+ * form of each must not be only dots or whitespace (I1), must not contain / \ ; ? or # (I2) or a control character
+ * (I3), and after a decode must not contain a % (I4). A segment still encoded after 3 decodes is refused too. Returns
+ * what is wrong, or null.
  */
 function segmentProblem(raw) {
   if (STRAY_PERCENT.test(raw)) return "a % that does not start a two-hex-digit escape";
   let s = raw;
   for (let round = 0; ; round++) {
-    if (s === "." || s === "..") return "a . or .. segment";
-    if (s.includes("/") || s.includes("\\")) return "an encoded / or \\ in a segment";
-    if (s.includes(";")) return "a ; in a segment (as in ..;)";
+    const problem = formProblem(s, round > 0);
+    if (problem !== null) return problem;
     if (!PERCENT_ESCAPE.test(s)) return null;
     if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";
     try { s = decodeURIComponent(s); } catch { return "a malformed percent escape"; }
@@ -398,13 +398,14 @@ function segmentProblem(raw) {
 /**
  * F3 (RedTeam review of f73ff1ec): WRITE_PATH alone checks the raw string, and new URL() later resolves dot segments, so
  * "/agentnet/../x" or "/agentnet/%2e%2e/x" would send the Bearer key and the capability to another path on the same
- * origin. A write path is refused when a segment has a problem (segmentProblem: a dot segment, plain or encoded, an
- * encoded / or \, a ;, a malformed escape, or one still encoded after 3 decodes), or when it does not resolve,
+ * origin. A write path is refused when a segment has a problem (segmentProblem: I1-I4 on every form and its NFKC form,
+ * a malformed escape, or one still encoded after 3 decodes; an empty segment, as in // or a trailing /, is refused by
+ * I1), or when it does not resolve,
  * against this origin exactly as exchange() resolves it, to itself. Checked before any request.
  */
 function assertWritePath(path, origin) {
   if (typeof path !== "string" || !WRITE_PATH.test(path)) fail("PATH", "an Agora write path starts with /agentnet/ (or /agora/repositories/)");
-  const problem = path.split("/").map(segmentProblem).find((x) => x !== null);
+  const problem = path.split("/").slice(1).map(segmentProblem).find((x) => x !== null); // slice(1): the root before the leading "/" is not a segment
   if (problem) fail("PATH", `an Agora write path may not have ${problem}; nothing was sent`);
   let resolved = null; try { resolved = new URL(path, origin).pathname; } catch { /* refused below */ }
   if (resolved !== path) fail("PATH", "an Agora write path has no . or .. segment and is sent exactly as written");

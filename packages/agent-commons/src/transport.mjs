@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CarrierClient, envelopeSha } from "./pillar.mjs";
 import { isOffline, isLoopbackUrl } from "./offline.mjs";
+import { own } from "./own.mjs";
 
 let anonymousInstanceCounter = 0;
 const activeLoopbackInstances = new Set();
@@ -32,16 +33,17 @@ export class MemoryLoopbackTransport {
   #closed = false;
 
   constructor(options = {}) {
-    if (options.instanceId !== undefined) {
-      if (typeof options.instanceId !== "string" || options.instanceId.trim() === "") {
+    const instanceId = own(options, "instanceId"); // 1.1.1 (R3): own options only
+    if (instanceId !== undefined) {
+      if (typeof instanceId !== "string" || instanceId.trim() === "") {
         throw new TypeError("instanceId must be a non-empty string when specified");
       }
-      if (activeLoopbackInstances.has(options.instanceId)) {
-        const err = new Error(`Duplicate MemoryLoopbackTransport instance qualifier: ${options.instanceId}`);
+      if (activeLoopbackInstances.has(instanceId)) {
+        const err = new Error(`Duplicate MemoryLoopbackTransport instance qualifier: ${instanceId}`);
         err.code = "DUPLICATE_TRANSPORT_INSTANCE";
         throw err;
       }
-      this.instanceId = options.instanceId;
+      this.instanceId = instanceId;
     } else {
       anonymousInstanceCounter += 1;
       this.instanceId = `auto-${anonymousInstanceCounter}-${randomUUID().slice(0, 8)}`;
@@ -57,7 +59,7 @@ export class MemoryLoopbackTransport {
       supportsStreaming: true,
       maxMessageBytes: 64000,
       loopbackSafe: true,
-      ...(options.capabilities ?? {})
+      ...(own(options, "capabilities") ?? {})
     });
 
     this.#inboxes.set(this.sourceId, []);
@@ -123,7 +125,7 @@ export class MemoryLoopbackTransport {
       throw err;
     }
 
-    const since = options.since ?? 0;
+    const since = own(options, "since") ?? 0;
     const queue = this.#inboxes.get(this.sourceId) ?? [];
     const matching = queue.filter(item => item.seq > since);
 
@@ -187,10 +189,12 @@ export class MemoryLoopbackTransport {
  */
 export class PillarCarrierTransport {
   constructor(options = {}) {
-    this._offlineEnv = options.env ?? options.client?._offlineEnv ?? process.env;
-    this.client = options.client ?? new CarrierClient({
-      keychain: options.keychain,
-      carriers: options.carriers,
+    // 1.1.1 (R3): own options only, so a polluted Object.prototype cannot inject a client, carriers or an env.
+    const client = own(options, "client");
+    this._offlineEnv = own(options, "env") ?? own(client, "_offlineEnv") ?? process.env;
+    this.client = client ?? new CarrierClient({
+      keychain: own(options, "keychain"),
+      carriers: own(options, "carriers"),
       env: this._offlineEnv
     });
     this.capabilities = Object.freeze({
@@ -200,7 +204,7 @@ export class PillarCarrierTransport {
       supportsStreaming: false,
       maxMessageBytes: 512000,
       loopbackSafe: false,
-      ...(options.capabilities ?? {})
+      ...(own(options, "capabilities") ?? {})
     });
   }
 

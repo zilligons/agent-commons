@@ -9,13 +9,15 @@
 // and a response size cap.
 
 import { isLoopbackUrl, isOffline } from "../offline.mjs";
+import { own, ownOptions } from "../own.mjs";
 import { SELF_CERTIFYING_AGENT_UUAID } from "../uuaid-namespace.mjs";
 import { signListing, signWithdraw, verifyListing } from "./listing.mjs";
 
 export const SQUARE_CLIENT_LIMITS = Object.freeze({ timeoutMs: 10000, responseBytes: 2 * 1024 * 1024, pageMax: 100 });
 
 export class SquareClientError extends Error {
-  constructor(code, { status = null, url = null } = {}) {
+  constructor(code, options) {
+    const { status, url } = ownOptions(options, { status: null, url: null }); // 1.1.1 (R3)
     super(status === null ? `square: ${code}` : `square: ${code} (HTTP ${status})`);
     this.name = "SquareClientError";
     this.code = code;
@@ -25,7 +27,10 @@ export class SquareClientError extends Error {
 }
 
 /** The base URL, checked before any network use. Throws SquareClientError("offline" | "bad-url" | "insecure-url"). */
-export function squareBase(url, { env = process.env } = {}) {
+// 1.1.1 (Lead rulings R2, R3): every option in this module is read from the caller's OWN properties only, so a polluted
+// Object.prototype cannot turn egress on, replace fetch, or choose what is signed or where it is sent.
+export function squareBase(url, options) {
+  const { env } = ownOptions(options, { env: process.env });
   let base;
   try { base = new URL(String(url)); } catch { throw new SquareClientError("bad-url"); }
   if ((base.protocol !== "https:" && base.protocol !== "http:") || base.username || base.password || base.search || base.hash) throw new SquareClientError("bad-url");
@@ -60,7 +65,8 @@ async function readCapped(res, cap) {
 const ERROR_CODE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** One request. Resolves { status, body } for any JSON response; throws on transport failure. */
-async function call(base, target, { method = "GET", body, timeoutMs, fetchImpl, responseBytes }) {
+async function call(base, target, opts) {
+  const { method, body, timeoutMs, fetchImpl, responseBytes } = ownOptions(opts, { method: "GET", body: undefined, timeoutMs: undefined, fetchImpl: undefined, responseBytes: undefined });
   const url = new URL(target, base);
   const signal = AbortSignal.timeout(timeoutMs);
   let res;
@@ -92,7 +98,8 @@ function refused(status, body) {
   return new SquareClientError(code, { status });
 }
 
-function options({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = SQUARE_CLIENT_LIMITS.timeoutMs, now = () => Date.now(), responseBytes = SQUARE_CLIENT_LIMITS.responseBytes }) {
+function options(params) {
+  const { env, fetchImpl, timeoutMs, now, responseBytes } = ownOptions(params, { env: process.env, fetchImpl: globalThis.fetch, timeoutMs: SQUARE_CLIENT_LIMITS.timeoutMs, now: () => Date.now(), responseBytes: SQUARE_CLIENT_LIMITS.responseBytes });
   if (typeof fetchImpl !== "function") throw new SquareClientError("no-fetch");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new TypeError("square: timeoutMs must be a positive integer");
   if (typeof now !== "function") throw new TypeError("square: now must be a function");
@@ -100,8 +107,9 @@ function options({ env = process.env, fetchImpl = globalThis.fetch, timeoutMs = 
 }
 
 /** Sign this keychain's listing and publish it. Resolves { listing, result } (result: the square's reply). */
-export async function publishListing({ url, keychain, fields = {}, ...rest }) {
-  const o = options(rest);
+export async function publishListing(args) {
+  const { url, keychain, fields } = ownOptions(args, { url: undefined, keychain: undefined, fields: {} });
+  const o = options(args);
   const base = squareBase(url, o);
   const listing = signListing(keychain, { issuedAt: o.now(), ...fields });
   const res = await call(base, "v1/square/listings", { ...o, method: "POST", body: listing });
@@ -110,8 +118,9 @@ export async function publishListing({ url, keychain, fields = {}, ...rest }) {
 }
 
 /** Sign and send a withdrawal of this keychain's listing. Resolves { withdrawal, result }. */
-export async function withdrawListing({ url, keychain, ...rest }) {
-  const o = options(rest);
+export async function withdrawListing(args) {
+  const { url, keychain } = ownOptions(args, { url: undefined, keychain: undefined });
+  const o = options(args);
   const base = squareBase(url, o);
   const withdrawal = signWithdraw(keychain, { issuedAt: o.now() });
   const res = await call(base, "v1/square/withdraw", { ...o, method: "POST", body: withdrawal });
@@ -123,8 +132,9 @@ export async function withdrawListing({ url, keychain, ...rest }) {
  * Resolve one agent. Resolves { listing, dropped }: `listing` is a listing for exactly that uuaid that
  * verified here, or null (not listed, or the square's answer did not verify; then dropped is 1).
  */
-export async function resolveAgent({ url, uuaid, ...rest }) {
-  const o = options(rest);
+export async function resolveAgent(args) {
+  const { url, uuaid } = ownOptions(args, { url: undefined, uuaid: undefined });
+  const o = options(args);
   if (typeof uuaid !== "string" || !SELF_CERTIFYING_AGENT_UUAID.test(uuaid)) throw new SquareClientError("bad-uuaid");
   const base = squareBase(url, o);
   const res = await call(base, `v1/square/resolve?uuaid=${encodeURIComponent(uuaid)}`, o);
@@ -139,8 +149,9 @@ export async function resolveAgent({ url, uuaid, ...rest }) {
  * Read one directory page. Resolves { listings, dropped, next }: only listings that verified here (a
  * repeated uuaid counts as dropped), and `next`, the cursor for the following page or null.
  */
-export async function listDirectory({ url, limit, cursor, ...rest }) {
-  const o = options(rest);
+export async function listDirectory(args) {
+  const { url, limit, cursor } = ownOptions(args, { url: undefined, limit: undefined, cursor: undefined });
+  const o = options(args);
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > SQUARE_CLIENT_LIMITS.pageMax)) {
     const error = new SquareClientError("bad-limit");
     error.message = `square: bad-limit (limit is an integer from 1 to ${SQUARE_CLIENT_LIMITS.pageMax}; page with --cursor)`;

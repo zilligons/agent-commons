@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Keychain } from "../src/pillar.mjs";
+import { tempDir } from "./tmp-cleanup.mjs";
 import {
   SQUARE_LISTING_V, SQUARE_WITHDRAW_V, SQUARE_LISTING_LIMITS, signListing, verifyListing, signWithdraw, verifyWithdraw,
   listingMessage, withdrawMessage, carrierUrlOk,
@@ -35,7 +36,7 @@ const signRaw = (k, body) => ({ ...body, signature: k.sign(listingMessage(body))
 const baseBody = (k, at = T0, extra = {}) => ({ v: SQUARE_LISTING_V, uuaid: idOf(k), publicKey: k._identity.publicKeyHex, issuedAt: at, expiresAt: at + DAY, ...extra });
 
 async function square(t, { limits, at = T0, dbPath } = {}) {
-  const path = dbPath ?? join(mkdtempSync(join(TMP, "square-")), "square.db");
+  const path = dbPath ?? join(tempDir(join(TMP, "square-")), "square.db");
   let clock = at;
   const errors = [];
   const s = createSquareServer({ dbPath: path, now: () => clock, limits, onError: (e) => errors.push(e) });

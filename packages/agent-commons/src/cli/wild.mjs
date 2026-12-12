@@ -43,9 +43,10 @@ async function space(sub, flags) {
 
 /** Load a Pillar keychain file (format 1 or 2) whose passphrase is in an environment variable. */
 async function loadOldKeychain(path, passphraseEnv) {
+  const { envValue } = await import("../own.mjs");
   const { loadImportIdentity, DEFAULT_IMPORT_PASSPHRASE_ENV } = await import("../keychain-import.mjs");
   const env = typeof passphraseEnv === "string" ? passphraseEnv : DEFAULT_IMPORT_PASSPHRASE_ENV;
-  const identity = loadImportIdentity({ sourceKeychainPath: path, sourcePassphrase: process.env[env] ?? "" });
+  const identity = loadImportIdentity({ sourceKeychainPath: path, sourcePassphrase: envValue(env) ?? "" }); // 1.1.1 (R2): an own variable only
   const k = new Keychain("unused"); k._identity = identity; return k;
 }
 

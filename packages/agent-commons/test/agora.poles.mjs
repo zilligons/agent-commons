@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 const source = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "agora-poles-"));
 const replace = (text, before, after) => { if (text.split(before).length !== 2) throw new Error(`Mutation target must be unique: ${before}`); return text.replace(before, after); };
-const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs", PROFILES = "src/profiles.mjs";
+const AGORA = "src/agora.mjs", JCS = "src/vendor/pillar/identity/jcs.mjs", PROFILES = "src/profiles.mjs", OWN = "src/own.mjs", DRIVER = "src/spaces/driver.mjs", GUARD = "src/request-guard.mjs";
 
 // [name, named test(s) that must fail, mutation, file]
 const mutations = [
@@ -111,15 +111,19 @@ const mutations = [
   ["RT-R2-segment-check-skipped", "RT-R2:", "RT-R2-encoded-path-refused",
     (t) => replace(t, 'if (problem) fail("PATH"', 'if (false) fail("PATH"'), AGORA],
   ["RT-R2-encoded-separator-sent", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s.includes("/") || s.includes("\\\\")) return', "if (false) return"), AGORA],
+    (t) => replace(t, "const SEPARATOR = /[/\\\\;?#]/; // I2", "const SEPARATOR = /[;?#]/; // I2"), AGORA],
   ["RT-R2-semicolon-sent", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s.includes(";")) return', "if (false) return"), AGORA],
-  ["RT-R2-dot-checked-before-decoding-only", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (s === "." || s === "..") return "a . or .. segment";', 'if (round === 0 && (s === "." || s === "..")) return "a . or .. segment";'), AGORA],
+    (t) => replace(t, "const SEPARATOR = /[/\\\\;?#]/; // I2", "const SEPARATOR = /[/\\\\?#]/; // I2"), AGORA],
+  // 1.1.1: a decoded dot segment is now refused by I1, and a double-encoded one first by I4, so this pole names RT-I1.
+  ["RT-R2-dot-checked-before-decoding-only", "RT-I1:", "RT-I1-refused",
+    (t) => replace(t, "if (DOTS_OR_WHITESPACE_ONLY.test(f)) return", "if (!decoded && DOTS_OR_WHITESPACE_ONLY.test(f)) return"), AGORA],
+  // 1.1.1: I4 refuses any % after a decode first. These two poles also remove I4, to show the decode cap still holds alone.
   ["RT-R2-decoded-once", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";', "if (round === 1) return null;"), AGORA],
+    (t) => replace(replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"),
+      'if (round === PATH_DECODE_ROUNDS) return "a segment still percent-encoded after 3 decodes";', "if (round === 1) return null;"), AGORA],
   ["RT-R2-still-encoded-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
-    (t) => replace(t, 'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
+    (t) => replace(replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"),
+      'return "a segment still percent-encoded after 3 decodes";', "return null;"), AGORA],
   ["RT-R2-bad-escape-accepted", "RT-R2:", "RT-R2-encoded-path-refused",
     (t) => replace(t, 'catch { return "a malformed percent escape"; }', "catch { return null; }"), AGORA],
   // RedTeam review of dd5f758 (S2) and the Lead's S3: each new guard must also be load-bearing
@@ -128,7 +132,7 @@ const mutations = [
   ["RT-S2-countersign-options-implicit", "RT-S2:", "RT-S2-countersignSpaceLink",
     (t) => replace(t, "requireOwner: false, atLinkManifest: false, allowExpired: false })", "requireOwner: false })"), AGORA],
   ["RT-S2-options-read-inherited", "RT-S2:", "RT-S2-option now",
-    (t) => replace(t, "given && Object.hasOwn(options, k) && options[k] !== undefined", "given && options[k] !== undefined"), AGORA],
+    (t) => replace(t, "given && Object.hasOwn(options, k) && options[k] !== undefined", "given && options[k] !== undefined"), OWN], // ./own.mjs since 1.1.1
   ["RT-S3-stray-percent-sent", "RT-S3:", "RT-S3-stray-percent-refused",
     (t) => replace(t, "if (STRAY_PERCENT.test(raw)) return", "if (false) return"), AGORA],
   // Lead E1/E2 (e4121bf): each new own-property guard must also be load-bearing
@@ -148,24 +152,45 @@ const mutations = [
     (t) => replace(t, "const { keychain, auth, registryUuaid, partnerKeyEnv, env, now, timeoutMs } = o;", "const { keychain, auth, registryUuaid, partnerKeyEnv, now, timeoutMs } = o; const env = options.env ?? o.env;"), AGORA],
   ["RT-E2-client-partnerKeyEnv-inherited", "RT-E2:", "RT-E2-partnerKeyEnv-not-inherited",
     (t) => replace(t, "const { keychain, auth, registryUuaid, partnerKeyEnv, env, now, timeoutMs } = o;", "const { keychain, auth, registryUuaid, env, now, timeoutMs } = o; const partnerKeyEnv = options.partnerKeyEnv ?? o.partnerKeyEnv;"), AGORA],
-  ["RT-E4-chain-cap-inherited", "RT-E4:", "RT-E4-chain-cap-not-inherited",
-    (t) => replace(t, "function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }", "function spaceChainOf(chain) { return verifySpaceChain(chain); }"), AGORA],
+  // 1.1.1: verifySpaceChain reads maxVersions own-only too (RedTeam T2), so this pole also reverts that read, to show
+  // that this module's explicit limit still holds alone. A pole may give a list of [file, mutation] pairs.
+  ["RT-E4-chain-cap-inherited", "RT-E4:", "RT-E4-chain-cap-not-inherited", [
+    [AGORA, (t) => replace(t, "function spaceChainOf(chain) { return verifySpaceChain(chain, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); }", "function spaceChainOf(chain) { return verifySpaceChain(chain); }")],
+    [DRIVER, (t) => replace(t, "const { maxVersions } = ownOptions(options, { maxVersions: SPACE_CHAIN_MAX_VERSIONS });", "const { maxVersions = SPACE_CHAIN_MAX_VERSIONS } = options ?? {};")]], null],
   // RedTeam U1 (cdc9585) and the Lead's commit F conditions: the guard, its symbol branch, its per-request placement, and fix (a)
   ["RT-U1-guard-removed", "RT-U1:", "RT-U1-polluted-prototype-refused",
     (t) => replace(t, "  assertCleanObjectPrototype(); // U1: right before each request, synchronously with it\n", ""), AGORA],
   ["RT-U1-symbol-keys-ignored", "RT-U1:", "RT-U1-polluted-prototype-refused (symbol key)",
-    (t) => replace(t, "Reflect.ownKeys(Object.prototype).filter(", "Object.getOwnPropertyNames(Object.prototype).filter("), AGORA],
+    (t) => replace(t, "Reflect.ownKeys(Object.prototype).filter(", "Object.getOwnPropertyNames(Object.prototype).filter("), GUARD],
   ["RT-U1-guard-once-per-write", "RT-U1:", "RT-U1-guard-per-request",
     (t) => replace(replace(t, "  assertCleanObjectPrototype(); // U1: right before each request, synchronously with it\n", ""),
       "    assertWritePath(path, this.#url); // F3:", "    assertCleanObjectPrototype(); assertWritePath(path, this.#url); // F3:"), AGORA],
   ["RT-U1-own-agent-removed", "RT-U1:", "RT-U1-own-agent",
-    (t) => replace(t, "agent: https ? AGORA_HTTPS_AGENT : AGORA_HTTP_AGENT, ", ""), AGORA],
+    (t) => replace(t, "agent: ownAgent(https), ", ""), AGORA],
   ["RT-U1-createConnection-inherited", "RT-U1:", "RT-U1-own-createConnection",
-    (t) => replace(t, "AGORA_HTTP_AGENT, createConnection: undefined }", "AGORA_HTTP_AGENT }"), AGORA],
+    (t) => replace(t, "agent: ownAgent(https), createConnection: undefined }", "agent: ownAgent(https) }"), AGORA],
   ["RT-U1-tls-option-set-inherited", "RT-U1:", "RT-U1-own-tls-options",
-    (t) => replace(t, "({ keepAlive: false, socket: undefined, secureContext: undefined, ca: undefined, cert: undefined, key: undefined, pfx: undefined, passphrase: undefined, session: undefined, pskCallback: undefined, lookup: undefined, createConnection: undefined })", "({ keepAlive: false })"), AGORA],
+    (t) => replace(t, "({ keepAlive: false, socket: undefined, secureContext: undefined, ca: undefined, cert: undefined, key: undefined, pfx: undefined, passphrase: undefined, session: undefined, pskCallback: undefined, lookup: undefined, createConnection: undefined })", "({ keepAlive: false })"), GUARD],
   ["RT-E2-partner-key-inherited", "RT-E2:", "RT-E2-partner-key-not-inherited",
     (t) => replace(t, "const value = own(env, name);", "const value = env?.[name];"), AGORA],
+  // RedTeam V2 (842be3a): the guard also compares the 12 standard properties with their values at module load
+  ["RT-V2-values-not-compared", "RT-V2:", "RT-V2-replaced-value-refused",
+    (t) => replace(t, "const replaced = OBJECT_PROTOTYPE_OWN.filter(standardPropertyReplaced).length; // V2", "const replaced = 0; // V2"), GUARD],
+  ["RT-V2-accessors-not-compared", "RT-V2:", "RT-V2-replaced-value-refused (__proto__)",
+    (t) => replace(t, '["value", "get", "set"].some(', '["value"].some('), GUARD],
+  ["RT-V2-deletion-ignored", "RT-V2:", "RT-V2-deleted-standard-refused",
+    (t) => replace(t, "if (was === undefined || now === undefined) return was !== now;", "if (was === undefined || now === undefined) return false;"), GUARD],
+  // Lead ruling R1 (1.1.1): one pole per invariant, plus one that removes the NFKC pass
+  ["RT-I1-removed", "RT-I1:", "RT-I1-refused",
+    (t) => replace(t, "if (DOTS_OR_WHITESPACE_ONLY.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I2-removed", "RT-I2:", "RT-I2-refused",
+    (t) => replace(t, "if (SEPARATOR.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I3-removed", "RT-I3:", "RT-I3-refused",
+    (t) => replace(t, "if (CONTROL_CHARACTER.test(f)) return", "if (false) return"), AGORA],
+  ["RT-I4-removed", "RT-I4:", "RT-I4-refused",
+    (t) => replace(t, 'if (decoded && f.includes("%")) return', "if (false) return"), AGORA],
+  ["RT-I-nfkc-removed", "RT-I1:", "RT-I1-refused nfkc",
+    (t) => replace(t, 'for (const f of [form, form.normalize("NFKC")])', "for (const f of [form])"), AGORA],
 ];
 
 let expectedTests;
@@ -181,7 +206,7 @@ function run(name, target, anchor, mutate, file) {
   cpSync(join(source, "package.json"), join(root, "package.json"));
   symlinkSync(join(source, "node_modules"), join(root, "node_modules"), "dir"); // the real installed dependencies, unmutated
   mkdirSync(join(root, "test")); cpSync(join(source, "test/agora.test.mjs"), join(root, "test/agora.test.mjs"));
-  if (mutate) { const path = join(root, file); writeFileSync(path, mutate(readFileSync(path, "utf8"))); }
+  for (const [f, m] of !mutate ? [] : Array.isArray(mutate) ? mutate : [[file, mutate]]) { const path = join(root, f); writeFileSync(path, m(readFileSync(path, "utf8"))); }
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "test/agora.test.mjs"], { cwd: root, encoding: "utf8", timeout: 60000 });
   const count = (label) => Number(result.stdout.match(new RegExp(`# ${label} (\\d+)`))?.[1] ?? 0);
   writeFileSync(join(root, "result.log"), result.stdout + result.stderr);

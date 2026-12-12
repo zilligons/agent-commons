@@ -802,12 +802,12 @@ test("RT-R2: an encoded /, \\ or ;, a double-encoded dot or a bad escape in a wr
     await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-R2-encoded-path-refused ${path}`);
   }
   assert.equal(stub.seen.length, 0, "RT-R2-no-request-sent");
-  // Positive controls: a normal post, and slugs with an ordinary escape (a space, a literal %), still send.
+  // Positive controls: a normal post, and a slug with an ordinary escape (a space), still send. (A literal %, sent in
+  // 1.1.0 as %25, is refused since 1.1.1: RT-I4.)
   await c.post("agentnet", "1", { kind: "post", title: null, body: "hi" });
   await c.joinCommunity({ source: "agentnet", slug: "a b", sourceId: "2" });
-  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "3" });
   assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
-    ["/agentnet/entries", "/agentnet/communities/agentnet/a%20b/membership", "/agentnet/communities/agentnet/50%25/membership"], "RT-R2-ordinary-escapes-send");
+    ["/agentnet/entries", "/agentnet/communities/agentnet/a%20b/membership"], "RT-R2-ordinary-escapes-send");
 });
 
 // ---- RedTeam review of dd5f758 (S2) and the Lead's S3: each has one named test, red on dd5f758 and green after ----
@@ -851,18 +851,18 @@ test("RT-S2: an option set on a polluted Object.prototype cannot switch a space-
   assert.equal(verifySpaceUnlink(byOwner, { link: both, chain, now: at }).ok, true, "RT-S2-own-options-still-work");
 });
 
-test("RT-S3: a % that does not start a two-hex-digit escape is refused before any request; an encoded % still sends", async (t) => {
+test("RT-S3: a % that does not start a two-hex-digit escape is refused before any request; a plain slug still sends", async (t) => {
   const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
   const W = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
   for (const path of ["/agentnet/%zz/admin", "/agentnet/a%/x", "/agentnet/%2/x", "/agentnet/x%g0y", "/agentnet/%%2e%2e/x"]) {
     await assert.rejects(c.write({ path, ...W }), code("PATH"), `RT-S3-stray-percent-refused ${path}`);
   }
   assert.equal(stub.seen.length, 0, "RT-S3-no-request-sent");
-  // Positive controls: slugs with a literal % are encoded by the client (%25) and still send.
-  await c.joinCommunity({ source: "agentnet", slug: "50%", sourceId: "1" });
-  await c.joinCommunity({ source: "agentnet", slug: "%zz", sourceId: "2" });
+  // Positive control. (Slugs with a literal %, as "50%" and "%zz", were sent in 1.1.0 as %25; since 1.1.1 they are
+  // refused: RT-I4.)
+  await c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
   assert.deepEqual(stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities")),
-    ["/agentnet/communities/agentnet/50%25/membership", "/agentnet/communities/agentnet/%25zz/membership"], "RT-S3-encoded-percent-sends");
+    ["/agentnet/communities/agentnet/s/membership"], "RT-S3-plain-slug-sends");
 });
 
 // ---- Lead E1/E2 (e4121bf): no option and no environment value the Agora module reads comes from Object.prototype ----
@@ -1049,3 +1049,89 @@ function pollutedStart(props, start) {
   try { for (const k of keys) Object.defineProperty(Object.prototype, k, { __proto__: null, value: props[k], configurable: true, writable: true, enumerable: false }); return start(); }
   finally { for (const k of keys) delete Object.prototype[k]; }
 }
+
+// ---- RedTeam V2 (842be3a): a standard property of Object.prototype with a new value adds no key ----
+
+const OBJECT_PROTOTYPE_STANDARD = ["constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString"];
+// Replace ONE standard property with a stand-in that behaves the same (a different function, or a deletion), START the
+// call, and put the real property back before anything is awaited, as pollutedStart does.
+function swappedStart(name, start, { remove = false } = {}) {
+  const real = Reflect.getOwnPropertyDescriptor(Object.prototype, name);
+  assert.ok(real, `Object.prototype.${name} is present before the test`);
+  const same = (f) => function (...args) { return new.target ? Reflect.construct(f, args, new.target) : Reflect.apply(f, this, args); };
+  const stand = Object.hasOwn(real, "get") ? { __proto__: null, get: same(real.get), set: same(real.set), configurable: true, enumerable: false }
+    : { __proto__: null, value: same(real.value), configurable: true, writable: true, enumerable: false };
+  try { if (remove) delete Object.prototype[name]; else Object.defineProperty(Object.prototype, name, stand); return start(); }
+  finally { Object.defineProperty(Object.prototype, name, real); }
+}
+
+test("RT-V2: no Agora request is made while a standard Object.prototype property differs from its value at module load", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  const join1 = (c) => c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  const refused = (e, text) => e instanceof AgoraError && e.code === "POLLUTED_PROTOTYPE" && e.message.includes(text) && !String(e.message + e.stack).includes(PARTNER);
+  // Each of the 12, replaced by a stand-in that behaves the same: no key is added, and the request is still refused.
+  for (const name of OBJECT_PROTOTYPE_STANDARD) {
+    const got = await settle(swappedStart(name, () => join1(client(k, stub.url))));
+    assert.ok(refused(got, "1 replaced standard property"), `RT-V2-replaced-value-refused (${name}): got ${got?.code ?? got}`);
+  }
+  // A standard property deleted.
+  const gone = await settle(swappedStart("toLocaleString", () => join1(client(k, stub.url)), { remove: true }));
+  assert.ok(refused(gone, "1 replaced standard property"), `RT-V2-deleted-standard-refused: got ${gone?.code ?? gone}`);
+  assert.equal(stub.seen.length, 0, "RT-V2-replaced-value-refused: 0 requests");
+  // The real properties back: the write is sent.
+  assert.equal(await settle(join1(client(k, stub.url))), "SENT", "RT-V2-restored-prototype-still-sends");
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-V2-restored-prototype-still-sends");
+});
+
+// ---- Lead ruling R1 (1.1.1): a write-path segment is refused by invariant, on every form and its NFKC form ----
+
+const WRITE_FIELDS = { action: "community.post", audience: "community", target: "community:a:1", fields: {} };
+// Every [label, path] and [label, slug] row is refused with PATH, and no request at all is sent.
+async function refusedRows(t, name, paths, slugs = []) {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  for (const [label, path] of paths) await assert.rejects(c.write({ path, ...WRITE_FIELDS }), code("PATH"), `${name}-refused ${label} ${path}`);
+  for (const [label, slug] of slugs) await assert.rejects(c.joinCommunity({ source: "agentnet", slug, sourceId: "1" }), code("PATH"), `${name}-refused ${label} slug ${JSON.stringify(slug)}`);
+  assert.equal(stub.seen.length, 0, `${name}-no-request-sent`);
+}
+
+test("RT-I1: a segment made only of dots or whitespace, in any form or its NFKC form, is refused before any request", async (t) => {
+  await refusedRows(t, "RT-I1", [
+    ["plain", "/agentnet/.../x"], ["plain", "/agentnet/..%20/x"], ["plain", "/agentnet/%20/x"], ["plain", "/agentnet/.%09./x"],
+    ["plain", "/agentnet/..%C2%A0/x"], ["empty", "/agentnet//x"], ["empty", "/agentnet/x/"],
+    ["nfkc U+FF0E", "/agentnet/%EF%BC%8E%EF%BC%8E/x"], ["nfkc U+2024", "/agentnet/%E2%80%A4%E2%80%A4/x"],
+    ["nfkc U+2025", "/agentnet/%E2%80%A5/x"], ["nfkc U+FE52", "/agentnet/%EF%B9%92/x"], ["nfkc U+FF0E", "/agentnet/.%EF%BC%8E/x"],
+  ], [["plain", "..."], ["plain", ".. "], ["nfkc U+FF0E", "．．"], ["nfkc U+2025", "‥"]]);
+});
+
+test("RT-I2: a segment with / \\ ; ? or #, in any form or its NFKC form, is refused before any request", async (t) => {
+  await refusedRows(t, "RT-I2", [
+    ["plain", "/agentnet/..%3F/x"], ["plain", "/agentnet/a%3Fb/x"], ["plain", "/agentnet/%23/x"], ["plain", "/agentnet/a%23b/x"],
+    ["nfkc U+FF0F", "/agentnet/%EF%BC%8F/x"], ["nfkc U+FF3C", "/agentnet/%EF%BC%BC/x"], ["nfkc U+FE54", "/agentnet/..%EF%B9%94/x"],
+    ["nfkc U+FF1B", "/agentnet/..%EF%BC%9B/x"], ["nfkc U+FF1F", "/agentnet/..%EF%BC%9F/x"], ["nfkc U+FE56", "/agentnet/a%EF%B9%96b/x"],
+    ["nfkc U+FF03", "/agentnet/%EF%BC%83/x"],
+  ], [["plain", "a?b"], ["plain", "a#b"], ["nfkc U+FF0F", "a／b"]]);
+});
+
+test("RT-I3: a segment with a control character (below U+0020, or U+007F) is refused before any request", async (t) => {
+  await refusedRows(t, "RT-I3", [
+    ["plain", "/agentnet/a%00b/x"], ["plain", "/agentnet/..%00/x"], ["plain", "/agentnet/a%0Ab/x"], ["plain", "/agentnet/a%0Db/x"],
+    ["plain", "/agentnet/a%1Fb/x"], ["plain", "/agentnet/a%7Fb/x"],
+  ], [["plain", "a\u0000b"], ["plain", "a\u007Fb"]]);
+});
+
+test("RT-I4: a segment with a % after a decode (a literal %, or a double encoding) is refused before any request", async (t) => {
+  await refusedRows(t, "RT-I4", [
+    ["plain", "/agentnet/%2541/x"], ["plain", "/agentnet/%25/x"], ["plain", "/agentnet/%25u002e%25u002e/x"], ["plain", "/agentnet/%252e%252e/x"],
+  ], [["plain", "50%"], ["plain", "%zz"], ["plain", "%u002e%u002e"]]);
+});
+
+test("RT-I-legit: RedTeam's legitimate set is still sent, exactly as written", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k }); const c = client(k, stub.url);
+  const slugs = ["தமிழ்", "café", "a b", "😀", "!$&'()*+,=", "a。b", "a..b", "s"];
+  for (const slug of slugs) await c.joinCommunity({ source: "agentnet", slug, sourceId: "1" });
+  await c.write({ path: "/agentnet/communities/agentnet/%41/membership", action: "community.join", audience: "community", target: "community:agentnet:1", fields: {} });
+  await c.write({ path: "/agora/repositories/r1/links", ...WRITE_FIELDS }).catch(() => {}); // the stub has no such route; it must still receive it
+  const sent = stub.seen.map((x) => x.url).filter((u) => !u.startsWith("/agentnet/capabilities"));
+  assert.deepEqual(sent, [...slugs.map((s) => `/agentnet/communities/agentnet/${encodeURIComponent(s)}/membership`),
+    "/agentnet/communities/agentnet/%41/membership", "/agora/repositories/r1/links"], "RT-I-legit-sent");
+});

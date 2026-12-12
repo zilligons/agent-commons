@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, symlinkSync, chmodSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { request } from "node:http";
+import { tempDir } from "./tmp-cleanup.mjs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -193,12 +194,12 @@ test("L2 end to end in process: the reference client enrolls, heartbeats and rea
   });
   const invite = inviteRes.invite;
   assert.deepEqual(invite.relay, { origin: AUD, public_key: r.publicKey }, "the invite pins the https origin and the relay key");
-  const dir = mkdtempSync(join(TMP, "relay-l2-agent-"));
+  const dir = tempDir(join(TMP, "relay-l2-agent-"));
   chmodSync(dir, 0o700);
   const c = new RelayClient({ stateDir: dir, relayUrl: url });
   tt.after(() => c.close());
   // No --relay-url and nothing pinned yet: the client has nowhere to connect and says so.
-  const bareDir = mkdtempSync(join(TMP, "relay-l2-bare-"));
+  const bareDir = tempDir(join(TMP, "relay-l2-bare-"));
   chmodSync(bareDir, 0o700);
   const bare = new RelayClient({ stateDir: bareDir });
   await assert.rejects(bare.exchange({ method: "GET", target: "/v1/status", aud: AUD, relayKey: r.publicKey, nonce: null }), (err) => err instanceof RelayClientError && err.code === "relay-url-unknown");

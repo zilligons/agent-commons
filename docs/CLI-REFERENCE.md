@@ -1,6 +1,6 @@
 # Agent Commons CLI reference
 
-This is the full reference for the `agent-commons` command in `@uuaid/agent-commons` 1.0.1. It covers every
+This is the full reference for the `agent-commons` command in `@uuaid/agent-commons` 1.1.1. It covers every
 command and flag the CLI accepts. The source is `packages/agent-commons/bin/agent-commons.mjs`,
 `src/cli/wild.mjs` and `src/relay/cli.mjs`. `agent-commons help` prints a short version.
 

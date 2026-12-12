@@ -10,6 +10,7 @@
 import { randomBytes } from "node:crypto";
 import { open, decrypt, seal } from "../pillar.mjs";
 import { keyIsBlocked } from "../uuaid-namespace.mjs";
+import { own, ownOptions } from "../own.mjs";
 import {
   RosterStore, isGroupIdV2, adminCreate, adminChange, adminManifestSends, buildGroupTag, recipientsOf,
   GroupReceiver, keyBindsUuaid, manifestHash, adminOf, fanOutBudget, verifyChain, genesisHash, idFromGenesisHash,
@@ -27,7 +28,8 @@ export const SPACE_CHAIN_MAX_VERSIONS = 4096;
  * Verify a full signed manifest chain (version 1 .. head) and say what it proves: the space id recomputed from the
  * genesis manifest, the head (version and manifest hash) and the head's one active admin. Never throws on bad input.
  */
-export function verifySpaceChain(chain, { maxVersions = SPACE_CHAIN_MAX_VERSIONS } = {}) {
+export function verifySpaceChain(chain, options) {
+  const { maxVersions } = ownOptions(options, { maxVersions: SPACE_CHAIN_MAX_VERSIONS }); // 1.1.1 (RedTeam T2, R3)
   if (!Array.isArray(chain) || chain.length === 0) return { ok: false, reason: "bad-shape" };
   if (chain.length > maxVersions) return { ok: false, reason: "chain-too-long" };
   let r;
@@ -58,14 +60,15 @@ export function judgeEnvelope(receiver, keychain, envelope, now = Date.now()) {
   const v = open(envelope);
   if (!v.ok) return { verdict: "dropped", reason: `invalid-envelope:${v.reason}`, sends: [] };
   const payload = decrypt(keychain, envelope);
-  return judgeReceived(receiver, { sender: envelope.sender, transportKey: envelope.transportSignature.publicKey, payload, delegation: envelope.delegation }, now);
+  return judgeReceived(receiver, { sender: envelope.sender, transportKey: envelope.transportSignature.publicKey, payload, delegation: own(envelope, "delegation") }, now); // 1.1.1 (R3)
 }
 
 /**
  * The public way to get the receiver judgeEnvelope / judgeReceived need, with no deep import: the groups-v2 receiver
  * for an Agent Commons home, as this identity (its uuaid and public key), over that home's own space store.
  */
-export function createGroupReceiver({ home, keychain }) {
+export function createGroupReceiver(options) {
+  const { home, keychain } = ownOptions(options, { home: undefined, keychain: undefined }); // 1.1.1 (R3)
   const id = keychain?._identity;
   if (!id?.uuaid || !id?.publicKeyHex) fail("NO_IDENTITY", "createGroupReceiver needs a loaded keychain");
   if (typeof home !== "string" || !home) fail("HOME", "createGroupReceiver needs the Agent Commons home directory");
@@ -73,7 +76,10 @@ export function createGroupReceiver({ home, keychain }) {
 }
 
 /** Same contract for a message the Agent Commons runtime already verified, admitted and decrypted. */
-export function judgeReceived(receiver, { sender, transportKey, payload, delegation }, now = Date.now()) {
+// 1.1.1 (R3): the message fields are read as OWN properties only, so a polluted Object.prototype cannot attach a
+// delegation to a message that has none (poll() and conformance pass none).
+export function judgeReceived(receiver, message, now = Date.now()) {
+  const { sender, transportKey, payload, delegation } = ownOptions(message, { sender: undefined, transportKey: undefined, payload: undefined, delegation: undefined });
   const env = { payload, from: sender, transportKey, ...(delegation ? { delegation } : {}) };
   const out = receiver.receive(env, now);
   const group = payload && typeof payload === "object" && payload._group && typeof payload._group.id === "string" ? payload._group.id : null;
@@ -82,7 +88,8 @@ export function judgeReceived(receiver, { sender, transportKey, payload, delegat
 
 export class SpaceDriver {
   /** runtime: a loaded AgentCommons (keychain, store, policy, transport). home: the Agent Commons home directory. */
-  constructor({ home, runtime }) {
+  constructor(options) {
+    const { home, runtime } = ownOptions(options, { home: undefined, runtime: undefined }); // 1.1.1 (R3)
     if (!runtime?.keychain?._identity) fail("NO_IDENTITY", "A loaded Agent Commons runtime is required");
     this.runtime = runtime;
     this.keychain = runtime.keychain;
@@ -95,7 +102,7 @@ export class SpaceDriver {
     if (typeof spec !== "string") fail("MEMBER", "A member is a uuaid or uuaid:<64-hex public key>");
     const m = /^(uuaid:[a-z0-9-]+:[a-z0-9-]+:[a-z0-9][a-z0-9-]*)(?::([0-9a-f]{64}))?$/.exec(spec);
     if (!m) fail("MEMBER", `Not a member reference: ${spec.slice(0, 120)}`);
-    const key = m[2] ?? this.runtime.policy.agents?.[m[1]]?.publicKey;
+    const key = m[2] ?? own(own(own(this.runtime.policy, "agents"), m[1]), "publicKey"); // 1.1.1 (R3): an own admission only
     if (!key) fail("MEMBER_KEY", `${m[1]} is not admitted here; give its key as uuaid:<key> or admit it first`);
     if (!keyBindsUuaid(m[1], key)) fail("MEMBER_KEY", `${m[1]}: the key does not derive this uuaid`);
     return { uuaid: m[1], key };
@@ -121,7 +128,7 @@ export class SpaceDriver {
 
   keyFor(rec, uuaid) {
     if (rec) for (let i = rec.chain.length - 1; i >= 0; i--) { const r = rec.chain[i].members.find((x) => x.uuaid === uuaid); if (r) return r.key; }
-    return this.runtime.policy.agents?.[uuaid]?.publicKey ?? null;
+    return own(own(own(this.runtime.policy, "agents"), uuaid), "publicKey") ?? null; // 1.1.1 (R3): own entries only
   }
 
   /**
@@ -134,11 +141,12 @@ export class SpaceDriver {
    * admitted here under its chain key. A chain stored from elsewhere (for example by recovery from a member) never
    * lets this home reach a key that chain's foreign admin invited.
    */
-  assertOutbound(to, key, { inviteeOf = null } = {}) {
+  assertOutbound(to, key, options) {
+    const { inviteeOf } = ownOptions(options, { inviteeOf: null }); // 1.1.1 (R3): own options, policy fields and entries only
     const policy = this.runtime.policy;
-    if (keyIsBlocked(policy.blocked, to)) fail("RECIPIENT_BLOCKED", `${to} is blocked here (under this or another spelling of its key)`);
-    const agent = policy.agents?.[to];
-    if (agent && agent.kind === "agent" && agent.publicKey === key && agent.capabilities?.includes("commons:message")) return "admitted";
+    if (keyIsBlocked(own(policy, "blocked"), to)) fail("RECIPIENT_BLOCKED", `${to} is blocked here (under this or another spelling of its key)`);
+    const agent = own(own(policy, "agents"), to);
+    if (agent && own(agent, "kind") === "agent" && own(agent, "publicKey") === key && own(agent, "capabilities")?.includes("commons:message")) return "admitted";
     if (inviteeOf && this.chainAuthorized(inviteeOf)) {
       const row = head(inviteeOf).members.find((r) => r.uuaid === to);
       if (row && row.status === "invited" && row.key === key) return "invitee";
@@ -151,11 +159,12 @@ export class SpaceDriver {
     const admin = rec?.chain?.length ? adminOf(rec.chain[0]) : null;
     if (!admin) return false;
     if (admin.uuaid === this.self.uuaid && admin.key === this.self.key) return true;
-    const policy = this.runtime.policy, agent = policy.agents?.[admin.uuaid];
-    return Boolean(agent && agent.kind === "agent" && agent.publicKey === admin.key && !keyIsBlocked(policy.blocked, admin.uuaid));
+    const policy = this.runtime.policy, agent = own(own(policy, "agents"), admin.uuaid);
+    return Boolean(agent && own(agent, "kind") === "agent" && own(agent, "publicKey") === admin.key && !keyIsBlocked(own(policy, "blocked"), admin.uuaid));
   }
 
-  async deliver(to, key, payload, kind = "message", { inviteeOf = null } = {}) {
+  async deliver(to, key, payload, kind = "message", options) {
+    const { inviteeOf } = ownOptions(options, { inviteeOf: null }); // 1.1.1 (R3)
     if (!this.runtime.transport) fail("NO_CARRIER", "No carrier configured in this home (config.json carriers)");
     if (!key) fail("MEMBER_KEY", `No key for ${to}`);
     this.assertOutbound(to, key, { inviteeOf });
@@ -196,7 +205,8 @@ export class SpaceDriver {
     return results;
   }
 
-  async create({ name, purpose, members = [] }) {
+  async create(options) {
+    const { name, purpose, members } = ownOptions(options, { name: undefined, purpose: undefined, members: [] }); // 1.1.1 (R3)
     if (typeof name !== "string" || !name.trim()) fail("NAME", "A space needs a --name");
     const refs = members.map((m) => this.memberRef(m));
     const { rec, manifest } = adminCreate({ store: this.groups, mailbox: null, keychain: this.keychain, name, ...(purpose ? { purpose } : {}), members: refs });
@@ -204,7 +214,8 @@ export class SpaceDriver {
     return { space: rec.id, version: manifest.version, invited: refs.map((r) => r.uuaid), sent: await this.runSends(rec.id, sends) };
   }
 
-  async invite({ space, member }) {
+  async invite(options) {
+    const { space, member } = ownOptions(options, { space: undefined, member: undefined }); // 1.1.1 (R3)
     const ref = this.memberRef(member);
     const before = this.load(space);
     const row = { members: recipientsOf(before, this.self.uuaid) };
@@ -214,7 +225,8 @@ export class SpaceDriver {
   }
 
   /** The invitee's side: say "I am in" to the admin with an accept.request signal. */
-  async join({ space }) {
+  async join(options) {
+    const { space } = ownOptions(options, { space: undefined }); // 1.1.1 (R3)
     const rec = this.load(space);
     const me = head(rec).members.find((r) => r.uuaid === this.self.uuaid);
     if (!me || me.status !== "invited") fail("NOT_INVITED", `This identity is ${me?.status ?? "not a member"} in ${space}`);
@@ -227,7 +239,8 @@ export class SpaceDriver {
    * The admin's side, in one step: take the id of the envelope in which the invitee said "I am in" (an accept.request
    * signal or a plain message), find who sent it, and produce the next manifest version with that id as the request.
    */
-  async accept({ signal, space }) {
+  async accept(options) {
+    const { signal, space } = ownOptions(options, { signal: undefined, space: undefined }); // 1.1.1 (R3)
     if (typeof signal !== "string" || !ENV_ID.test(signal)) fail("SIGNAL", "--signal is the received envelope id (env-...)");
     const row = this.runtime.store.db.prepare("SELECT body FROM events WHERE id LIKE ? ESCAPE '\\' LIMIT 2").all(`plain:%:${signal.replace(/[\\%_]/g, (c) => `\\${c}`)}`);
     if (row.length !== 1) fail("SIGNAL_UNKNOWN", `No received envelope ${signal} in this home (poll first)`);
@@ -267,7 +280,8 @@ export class SpaceDriver {
    * Poll the home's carriers once (the runtime's own cursor and admission), route group traffic through the engine,
    * send whatever the engine asks for, and report messages, invitations and join signals.
    */
-  async poll({ now = Date.now() } = {}) {
+  async poll(options) {
+    const { now } = ownOptions(options, { now: Date.now() }); // 1.1.1 (R3)
     const results = await this.runtime.poll();
     const receiver = new GroupReceiver({ self: this.self, store: this.groups, mailbox: null });
     const report = { messages: [], direct: [], invitations: [], signals: [], dropped: [], other: [], sent: [] };

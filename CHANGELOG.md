@@ -4,6 +4,86 @@ All notable changes to `@uuaid/agent-commons`. Publish times are the npm registr
 published only by the repository's `release.yml` workflow, through npm trusted publishing, with provenance.
 Versions not on npm are marked.
 
+## 1.1.1
+
+Not on npm yet. The publish date is filled in when the release lands.
+
+Changes since 1.1.0:
+
+- **The Agora client's `Object.prototype` check also compares the 12 standard properties with what they were when the
+  check's module loaded** (with the first of `/agora` and `/relay/client` that the process imports; value, getter and
+  setter, by identity; a deleted one counts too). Replacing, for example, `Object.prototype.toString` adds no key, so
+  1.1.0 did not see it. Now the request is refused with `POLLUTED_PROTOTYPE` and nothing is sent. A standard property
+  already replaced before that module loaded is not detected.
+- **The docs say what the check does not cover, and what the client's own agent changes.** The check runs as each
+  request starts. Pollution that appears while a request is in flight is not checked; the next request is refused.
+  Settings on `http.globalAgent` or `https.globalAgent`, a replaced global agent, and Node's environment proxy
+  (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or `HTTPS_PROXY`) do not apply to Agora requests, which connect directly
+  (this has been so since 1.1.0; tested on Node 22.23.2 and 24.21.0).
+- **Agora write paths are checked by rule, not by a list of forms.** A server or proxy may apply Unicode NFKC, IIS-style
+  `%u` decoding, or trim NUL, whitespace or `?` before it routes. So every form of each segment (as written, after
+  each decode, and the NFKC form of each) must not be made only of dots or whitespace, must not contain `/ \ ; ? #`
+  or a control character, and after a decode must not contain `%`. Newly refused: fullwidth and one-dot-leader dots
+  (`%EF%BC%8E`, `%E2%80%A5`), `..%00` and other encoded controls, `..%20`, `..%3F`, `%23`, the fullwidth and small
+  forms of `/ \ ; ? #`, `%25u002e` and any other double encoding, and an empty segment (`//` or a trailing `/`). Tamil,
+  accented letters, emoji, a space inside a word and an ordinary escape such as `%41` are still sent as written. What
+  this refuses that 1.1.0 sent is under Behavior changes.
+- **Outside `/agora` too, no option, environment variable, policy field or admission entry is read from
+  `Object.prototype`** (the same class 1.1.0 closed in `/agora`). With a polluted `Object.prototype` (a
+  prototype-pollution bug anywhere in the process), 1.1.0 could, for an option the caller left out: turn egress on
+  (`AGENT_COMMONS_OFFLINE`, `policy.mode`); store an imported key under an attacker-known passphrase, or pass the import
+  custody check (`AGENT_COMMONS_PASSPHRASE`, `allowFileProtection`); import an attacker's identity in `initialize`;
+  admit another spelling of an admitted key with other capabilities (`RegistryTrust`); replace the `fetch` of
+  `RegistryTrust` and the `/square` client; give `CarrierClient` its carriers or tier grant, or `PillarCarrierTransport`
+  its client; seal a space message to an attacker's key, invite members to a new space, or attach a delegation to a
+  received message (`/spaces`); or lift or zero the chain cap of `verifySpaceChain` (RedTeam T2). Each of these now
+  reads only the caller's own properties, through one shared helper, and every environment variable is read as an
+  own property of `process.env` only. Not covered in 1.1.1: `/relay/*` other than `/relay/client` (see Security), the
+  runtime, `/collaboration`, `/governance`, `/continuity`, `/cohort`, and the fields of server responses and received
+  messages.
+- **Tests:** the transport FIFO test waits for its second callback instead of a fixed 80 ms, which a loaded machine
+  could outrun. `npm test` now removes every temp dir it makes (one run left 129 in 1.1.0).
+
+### Behavior changes
+
+Each of these refuses, or no longer reads, something that 1.1.0 accepted:
+
+- **Agora write paths.** A slug or path segment is refused before any request if any of its forms (as written, after
+  each decode, and the NFKC form of each) has a literal `%` (so `%25` too), `?` or `#` (`;` already was), a control
+  character (encoded ones too, such as `%00`), or a separator after NFKC (for example the fullwidth `/`), or is made
+  only of dots or whitespace. That includes an empty segment (`//` or a trailing `/`), on purpose: a proxy can merge
+  `//` or route a trailing `/` differently. The slug `50%` was sent in 1.1.0 (as `50%25`) and is refused in 1.1.1.
+- **`/relay/client` invites.** An invite whose `kind` (`enroll`, `rekey` or `rebind`), `relay.origin` or
+  `relay.public_key` is not its own property is refused with `bad-invite` before anything is sent. An invite read with
+  `JSON.parse`, as the CLI does, has them as own properties.
+- **Requests while `Object.prototype` is changed.** An Agora request is refused with `POLLUTED_PROTOTYPE` also when a
+  standard `Object.prototype` property was replaced or deleted (1.1.0 refused added properties only). A `/relay/client`
+  request is refused with `polluted-prototype` while `Object.prototype` has an added or replaced property, and nothing
+  is sent (new in 1.1.1). The relay refusal is temporary: the outbox keeps the record and retries it with its usual
+  back-off (2 s after the first refusal, then 4 s, doubling up to 300 s) until the record expires. A process that adds
+  to or replaces a property of `Object.prototype` cannot reach the Agora or the relay.
+- **Options.** The functions listed above, and in the API reference, no longer read an option inherited from a class
+  prototype or from `Object.prototype`. Pass options as own properties.
+
+### Security
+
+- **`/relay/client` could send an enrollment invite's secret to a host other than the invite's relay.** Affected:
+  every published version with `/relay/client`, 0.2.0-alpha.4 up to 1.1.0, including 1.0.1 (`src/relay/client.mjs` is
+  the same file in each). The precondition is a polluted `Object.prototype` (a prototype-pollution bug anywhere in the
+  caller's process). The client then read, through `Object.prototype`, options the caller did not give:
+  - `relayUrl`, when a `RelayClient` was made without one. The value stayed after the pollution was removed, and
+    `enroll` posted the invite's id and secret to it. Tested on loopback: the receiver enrolled its OWN key with
+    them, and after the owner and seat confirmations that key was the member; the invite's holder was then refused.
+  - `url` in each request, which won over the pinned relay origin for member requests.
+  - Node's request options `ca` and `writev`, so the secret reached a host on the path with a certificate no trust
+    store accepts, or a stream hook (tested on loopback; `agent` and `createConnection` did not deliver it).
+
+  The owner and seat confirmations still gate every enrollment, and each response must verify against the pinned
+  relay key. **The fix:** `/relay/client` reads every option, CLI flag, outbox record and invite destination
+  (`kind`, `relay.origin`, `relay.public_key`) from own properties only. Each relay request now goes through the same
+  `Object.prototype` check and own agent as `/agora` (one shared implementation): while `Object.prototype` has an added
+  or replaced property, the request is refused with `polluted-prototype` and nothing is sent (see Behavior changes).
+
 ## 1.1.0
 
 Not on npm yet. The publish date is filled in when the release lands.

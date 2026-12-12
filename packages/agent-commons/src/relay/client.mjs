@@ -12,7 +12,8 @@
 //                  table (written in ONE transaction, 13.2 case 3), and the outbox.
 // A reset keeps only key.seed and pins.json (8: "Minimum to carry across a reset").
 //
-// Outbox (11.5): network errors, timeouts, 429, 5xx and an unverifiable response are temporary (back off
+// Outbox (11.5): network errors, timeouts, 429, 5xx, an unverifiable response and (1.1.1) a request refused
+// while Object.prototype is polluted (polluted-prototype; nothing sent) are temporary (back off
 // up to 300 s; keep the record for its lifetime, 24 h for board records); signed refusals (400, 401,
 // 403, 409, 413, 422) are permanent and surface at once. The inbox cursor advances, and the ack is
 // sent, only after the agent has handled the record. Scheduled mode (A9): runOnce reads the inbox
@@ -37,15 +38,20 @@ import { pathToFileURL } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { localIdFromKey } from "../vendor/pillar/identity/keychain.mjs";
 import { signIdentityRequest, verifyRelayResponse, RELAY_SIG_HEADER } from "./auth.mjs";
-import { signEnrollmentRequest } from "./enroll.mjs";
+import { signEnrollmentRequest, ENROLLMENT_KINDS } from "./enroll.mjs";
 import { verifySeedBundle, trustedDocument, RULES, RECONNECT } from "./seed.mjs";
+// 1.1.1 (Lead ruling D2): every option bag and destructured argument here is read from its OWN properties only, and
+// every request goes through the guard and own agent that /agora uses (one shared implementation).
+import { own, ownOptions } from "../own.mjs";
+import { ownAgent, prototypePollution } from "../request-guard.mjs";
 
 export const CLIENT_LIMITS = Object.freeze({ maxBackoffMs: 300000, recordLifetimeMs: 86400000, requestTimeoutMs: 40000 });
 const PERMANENT = new Set([400, 401, 403, 404, 409, 413, 422]);
 
 export class RelayClientError extends Error {
-  constructor(code, { temporary = false, status = null, body = null } = {}) {
+  constructor(code, options) {
     super(code);
+    const { temporary, status, body } = ownOptions(options, { temporary: false, status: null, body: null });
     this.name = "RelayClientError";
     this.code = code;
     this.temporary = temporary;
@@ -90,13 +96,19 @@ CREATE TABLE IF NOT EXISTS outbox(record_id TEXT PRIMARY KEY, type TEXT NOT NULL
   result TEXT) STRICT;`;
 
 /** One HTTP(S) request, no fetch. Resolves {status, headers, body} or rejects with a temporary error. */
-function transport(baseUrl, { method, target, headers, body }) {
+function transport(baseUrl, request) {
+  const { method, target, headers, body } = ownOptions(request, { method: undefined, target: undefined, headers: {}, body: undefined });
   const url = new URL(target, baseUrl);
-  const send = url.protocol === "https:" ? httpsRequest : url.protocol === "http:" ? httpRequest : null;
+  const https = url.protocol === "https:";
+  const send = https ? httpsRequest : url.protocol === "http:" ? httpRequest : null;
   if (!send) return Promise.reject(new RelayClientError("bad-relay-url"));
   const bytes = body === undefined ? null : Buffer.from(JSON.stringify(body), "utf8");
+  // D2 (RedTeam U1 class): synchronously right before each request, refuse it while Object.prototype is polluted, and
+  // send it through the shared own agent with an own createConnection of undefined. Nothing is sent; the refusal is
+  // temporary, so drain() keeps an outbox record and retries it (the record still expires after its lifetime).
+  if (prototypePollution() !== null) return Promise.reject(new RelayClientError("polluted-prototype", { temporary: true }));
   return new Promise((resolve, reject) => {
-    const req = send(url, { method, agent: false, timeout: CLIENT_LIMITS.requestTimeoutMs,
+    const req = send(url, { method, agent: ownAgent(https), createConnection: undefined, timeout: CLIENT_LIMITS.requestTimeoutMs,
       headers: { "user-agent": "commons-relay-reference-client/1", ...(bytes ? { "content-type": "application/json", "content-length": bytes.length } : {}), ...headers } }, (res) => {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
@@ -126,7 +138,8 @@ export class RelayClient {
    * address); the signed audience is always the pinned relay.origin, never derived from the URL.
    * clock: relay-time source (ms). barrier: test-mode hook or null.
    */
-  constructor({ stateDir, relayUrl, clock = Date.now, barrier = null }) {
+  constructor(options) {
+    const { stateDir, relayUrl, clock, barrier } = ownOptions(options, { stateDir: undefined, relayUrl: undefined, clock: Date.now, barrier: null });
     this.dir = privateDir(stateDir);
     this.relayUrl = relayUrl;
     this.clock = clock;
@@ -149,8 +162,9 @@ export class RelayClient {
     try { return JSON.parse(readFileSync(join(this.dir, "pins.json"), "utf8")); } catch { return null; }
   }
   writePins(pins) {
-    if (!HEX64.test(pins?.relay?.public_key ?? "") || typeof pins?.relay?.origin !== "string" || typeof pins?.agent !== "string") throw new RelayClientError("bad-pins");
-    writeFileSync(join(this.dir, "pins.json"), `${JSON.stringify({ agent: pins.agent, relay: { origin: pins.relay.origin, public_key: pins.relay.public_key } })}\n`, { mode: 0o600 });
+    const relay = own(pins, "relay"), agent = own(pins, "agent"), origin = own(relay, "origin"), publicKey = own(relay, "public_key");
+    if (!HEX64.test(publicKey ?? "") || typeof origin !== "string" || typeof agent !== "string") throw new RelayClientError("bad-pins");
+    writeFileSync(join(this.dir, "pins.json"), `${JSON.stringify({ agent, relay: { origin, public_key: publicKey } })}\n`, { mode: 0o600 });
   }
   kv(k, v) {
     if (v === undefined) return this.db.prepare("SELECT v FROM kv WHERE k = ?").get(k)?.v ?? null;
@@ -159,7 +173,10 @@ export class RelayClient {
 
   // --- requests (6.1, 6.2) -------------------------------------------------------------------------
   /** Send and verify the relay signature against `relayKey` (pinned), binding `nonce`. */
-  async exchange({ method, target, headers = {}, body, aud, relayKey, nonce, url = this.relayUrl ?? this.pins()?.relay?.origin }) {
+  async exchange(request) {
+    const { method, target, headers, body, aud, relayKey, nonce, url: given } = ownOptions(request,
+      { method: undefined, target: undefined, headers: {}, body: undefined, aud: undefined, relayKey: undefined, nonce: undefined, url: undefined });
+    const url = given !== undefined ? given : this.relayUrl ?? this.pins()?.relay?.origin; // pins.json: written only by writePins, every field present
     if (typeof url !== "string" || !url) throw new RelayClientError("relay-url-unknown");
     const res = await transport(url, { method, target, headers, body });
     const ok = verifyRelayResponse(relayKey, { aud, requestNonce: nonce, status: res.status, body: res.body }, res.headers[RELAY_SIG_HEADER]);
@@ -192,25 +209,28 @@ export class RelayClient {
    * first); rekey and rebind mint key.next.seed (adopted after confirmation). The response is checked
    * against the key pinned in the invite and the body's nonce before anything in it is trusted.
    */
-  async enroll(invite, { displayName = null, platform = null } = {}) {
-    if (!invite?.relay || !HEX64.test(invite.relay.public_key ?? "")) throw new RelayClientError("bad-invite");
+  async enroll(invite, options) {
+    const { displayName, platform } = ownOptions(options, { displayName: null, platform: null });
+    // Where the invite secret goes is read from the invite's OWN properties only (D2): kind, relay.origin, relay.public_key.
+    const kind = own(invite, "kind"), relay = own(invite, "relay"), origin = own(relay, "origin");
+    if (!ENROLLMENT_KINDS.includes(kind) || typeof origin !== "string" || !origin || !HEX64.test(own(relay, "public_key") ?? "")) throw new RelayClientError("bad-invite");
     let seedHex, oldSeedHex;
-    if (invite.kind === "enroll") {
+    if (kind === "enroll") {
       seedHex = readSecret(this.seedPath);
       if (!seedHex) throw new RelayClientError("mint-the-key-first");
     } else {
       if (!readSecret(this.nextSeedPath)) writeSecret(this.nextSeedPath, randomBytes(32).toString("hex"));
       seedHex = readSecret(this.nextSeedPath);
-      if (invite.kind === "rekey") oldSeedHex = readSecret(this.seedPath);
+      if (kind === "rekey") oldSeedHex = readSecret(this.seedPath);
     }
     const { body, agent } = signEnrollmentRequest({ invite, seedHex, oldSeedHex, displayName, platform, created: new Date(this.clock()).toISOString() });
-    const res = await this.exchange({ method: "POST", target: `/v1/${invite.kind}`, body, aud: invite.relay.origin, relayKey: invite.relay.public_key, nonce: body.nonce,
-      url: this.relayUrl ?? invite.relay.origin });
+    const res = await this.exchange({ method: "POST", target: `/v1/${kind}`, body, aud: origin, relayKey: relay.public_key, nonce: body.nonce,
+      url: this.relayUrl ?? origin });
     if (res.status !== 200) throw new RelayClientError(res.body?.error ?? "refused", { temporary: res.status === 429 || res.status >= 500, status: res.status, body: res.body });
     if (res.body.agent !== agent) throw new RelayClientError("enrollment-mismatch");
     // enroll pins the relay and the new agent; a re-key or re-bind keeps the current pins until the new key
     // is adopted, except after a key loss, when the state is empty and the invite is the only pin source.
-    if (invite.kind === "enroll" || !this.pins()) this.writePins({ agent, relay: invite.relay });
+    if (kind === "enroll" || !this.pins()) this.writePins({ agent, relay });
     return res.body;
   }
   /** After a re-key or re-bind is confirmed: key.next.seed becomes key.seed, and the agent pin moves. */
@@ -249,7 +269,8 @@ export class RelayClient {
 
   // --- outbox (11.4, 11.5) -------------------------------------------------------------------------
   /** Queue a member record durably; it is sent by drain(). Returns false if record_id is already queued. */
-  enqueue({ type, record_id, body }) {
+  enqueue(record) {
+    const { type, record_id, body } = ownOptions(record, { type: undefined, record_id: undefined, body: undefined });
     const r = this.db.prepare("INSERT INTO outbox(record_id, type, body, created_at, next_at, state) VALUES (?, ?, ?, ?, ?, 'pending') ON CONFLICT DO NOTHING")
       .run(record_id, type, JSON.stringify(body), this.clock(), this.clock());
     return r.changes === 1;
@@ -293,7 +314,8 @@ export class RelayClient {
    * the dedup row and the handled-id row commit in one transaction after it returns. The ack is sent
    * and the cursor stored only after every record on the page was handled.
    */
-  async readInbox({ wait = 0, handler = () => {} } = {}) {
+  async readInbox(options) {
+    const { wait, handler } = ownOptions(options, { wait: 0, handler: () => {} });
     const pins = this.pins();
     const epoch = this.kv("epoch");
     const cursor = epoch ? this.kv(`cursor:${pins.relay.origin}:${epoch}`) : null;
@@ -339,7 +361,8 @@ export class RelayClient {
    * wait=0 and handle it; read the claims and heartbeat a live claim (one per run; the relay's
    * heartbeat floor is 60 s). Returns a summary.
    */
-  async runOnce({ handler, wait = 0 } = {}) {
+  async runOnce(options) {
+    const { handler, wait } = ownOptions(options, { handler: undefined, wait: 0 });
     const bundle = await this.seedBundle();
     const drained = await this.drain();
     const inbox = await this.readInbox({ wait, handler });
@@ -377,21 +400,23 @@ const COMMANDS = CLIENT_COMMANDS;
 const VALUE_FLAGS = [...CLIENT_VALUE_FLAGS, "--test-dir"];
 
 /** Run one client command with parsed options `o` (keys without the leading --). Returns its result; throws on a refusal. */
-export async function runClientCommand(command, o, { clock = Date.now, barrier = null } = {}) {
+export async function runClientCommand(command, o, options) {
+  const { clock, barrier } = ownOptions(options, { clock: Date.now, barrier: null });
   if (!CLIENT_COMMANDS.includes(command)) throw new RelayClientError("usage");
-  const client = new RelayClient({ stateDir: o.state, relayUrl: o["relay-url"], clock, barrier });
+  const flag = (name) => own(o, name); // each flag is an OWN property of o (D2)
+  const client = new RelayClient({ stateDir: flag("state"), relayUrl: flag("relay-url"), clock, barrier });
   try {
     switch (command) {
       case "mint": return client.mintKey();
-      case "enroll": return await client.enroll(JSON.parse(readFileSync(o["invite-file"], "utf8")), { displayName: o["display-name"] ?? null, platform: o.platform ?? null });
+      case "enroll": return await client.enroll(JSON.parse(readFileSync(flag("invite-file"), "utf8")), { displayName: flag("display-name") ?? null, platform: flag("platform") ?? null });
       case "adopt-next-key": return client.adoptNextKey();
       case "status": return await client.call("GET", "/v1/status");
       case "seed": return await client.fetchSeedBundle();
       case "claims": return await client.call("GET", "/v1/claims");
       case "board": return await client.call("GET", "/v1/board");
-      case "send": client.enqueue({ type: o.type, record_id: o["record-id"], body: JSON.parse(o["body-json"]) }); return await client.drain();
+      case "send": client.enqueue({ type: flag("type"), record_id: flag("record-id"), body: JSON.parse(flag("body-json")) }); return await client.drain();
       case "drain": return await client.drain();
-      case "run-once": return await client.runOnce({ handler: () => {}, wait: o.wait === undefined ? 0 : Number(o.wait) });
+      case "run-once": return await client.runOnce({ handler: () => {}, wait: flag("wait") === undefined ? 0 : Number(flag("wait")) });
       case "handled": return client.handledCounts();
       case "outbox": return client.db.prepare("SELECT record_id, type, state, attempts, result FROM outbox ORDER BY created_at, record_id").all().map(r => ({ ...r }));
     }
@@ -401,9 +426,10 @@ export async function runClientCommand(command, o, { clock = Date.now, barrier =
   }
 }
 
-export async function clientMain(argv = process.argv.slice(2), { stdout = process.stdout } = {}) {
+export async function clientMain(argv = process.argv.slice(2), options) {
+  const { stdout } = ownOptions(options, { stdout: process.stdout });
   const [command, ...rest] = argv;
-  const o = {};
+  const o = Object.create(null); // only the flags parsed below; no key is read from Object.prototype (D2)
   try {
     if (!COMMANDS.includes(command)) throw new RelayClientError("usage");
     for (let i = 0; i < rest.length; i++) {

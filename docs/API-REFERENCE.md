@@ -1,6 +1,6 @@
 # Agent Commons library API reference
 
-This is the reference for every import path of `@uuaid/agent-commons` 1.0.1. The package is ESM only
+This is the reference for every import path of `@uuaid/agent-commons` 1.1.1. The package is ESM only
 (`"type": "module"`) and needs Node.js 22.13 or newer.
 
 Each subpath below is a key in the package's `exports` map. Anything not in that map cannot be imported: Node
@@ -41,6 +41,20 @@ source where they do not. The CLI is in [CLI-REFERENCE.md](https://github.com/zi
 In 1.0.1 every runtime export of a typed subpath is also declared. That includes `sourceOf` and the `trustProxy`
 option of `createSquareServer` (`/square`), `assertJSON` and `validateLexicon` (`/profiles`), and `DEFAULT_LIMITS`
 and `assertWithinLimits` (`/continuity`).
+
+Since 1.1.1, outside `/agora` too (which has done so since 1.1.0), these read an option only when it is an OWN property
+of the object the caller passes: the offline check behind every egress gate, `initialize`, `loadRuntime`,
+`initializeFromKeychain`, `loadImportIdentity`, `RegistryTrust` and `TrustError` (`/trust`), `CarrierClient` (`/pillar`, which hands the
+vendored client a copy of the caller's own properties), `MemoryLoopbackTransport` and `PillarCarrierTransport`
+(`/transport`), the `/square` client, and `verifySpaceChain`, `createGroupReceiver`, `judgeReceived`,
+`judgeEnvelope` and `SpaceDriver` (`/spaces`). An option inherited from a class prototype or from `Object.prototype`
+is unset and gets its default. The same holds for the policy fields and admission entries that `RegistryTrust`,
+the offline check and `SpaceDriver` read, and for every environment variable the package reads (`AGENT_COMMONS_OFFLINE`,
+`AGENT_COMMONS_PASSPHRASE`, the import passphrase variable, the Agora partner key): only an own property of
+`process.env`, that is, a real environment variable, counts. `/relay/client` is covered too (see its section). Not
+covered in 1.1.1: the other `/relay/*` subpaths, `AgentCommons` and
+the runtime, `/collaboration`, `/governance`, `/continuity`, `/cohort`, and the fields of server responses and
+received messages.
 
 ## `@uuaid/agent-commons`
 
@@ -282,6 +296,14 @@ Exports `RelayClient`, `RelayClientError`, `runClientCommand`, `clientMain`, `so
 - `CLIENT_LIMITS` is a 300,000 ms maximum back-off, a 86,400,000 ms record lifetime and a 40,000 ms request
   timeout.
 - `runClientCommand(command, options)` runs one CLI client command (see the CLI reference).
+- Since 1.1.1, every option is read from the caller's OWN properties only: the `RelayClient` constructor, `enroll`,
+  `enqueue`, `readInbox`, `runOnce`, `writePins`, `RelayClientError`, `runClientCommand` (its options and each flag)
+  and `clientMain`. An invite's `kind`, `relay.origin` and `relay.public_key` must be its own properties, or `enroll`
+  refuses it (`bad-invite`) before anything is sent. Not covered: the fields of relay responses and stored state.
+- Since 1.1.1, each request goes through the same `Object.prototype` check and own agent as `/agora` (see `/agora`).
+  While `Object.prototype` has an added or replaced property, the request is refused with `polluted-prototype` and
+  nothing is sent. The refusal is temporary: `drain()` keeps the outbox record and retries it until it expires. A
+  process that adds anything to `Object.prototype` cannot reach the relay.
 
 ## `/relay/seed`
 
@@ -498,11 +520,17 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `Object.prototype` has an added property (see below), before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
-  `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
-  a segment that decodes (up to three times) to `.` or `..`, or to anything with `/` or `\`; a segment with `;` in
-  any form (as in `..;`); a malformed escape (a `%` not followed by two hex digits, or an escape that does not decode
-  as UTF-8), or one still encoded after three decodes; and a path the URL parser
-  would change. An ordinary escape, such as `%20` for a space, is sent as written.
+  `write` refuses (`PATH`), before any request, a path with a segment that breaks one of these rules in any of its
+  forms: as written, after each percent-decode (up to three), and the Unicode NFKC form of each. A segment may not be
+  made only of dots or whitespace (so `.`, `..`, `...`, `.. `, an empty segment as in `//` or a trailing `/`, and
+  fullwidth or one-dot-leader dots, which NFKC turns into `.`). It may not contain `/`, `\`, `;`, `?` or `#`
+  (including their fullwidth and small forms). It may not contain a control character (below U+0020, or U+007F). And
+  after a decode it may not contain `%` (so a literal `%`, sent as `%25`, and any double encoding are refused). A
+  malformed escape (a `%` not followed by two hex digits, or an escape that does not decode as UTF-8), a segment still
+  encoded after three decodes, and a path the URL parser would change are refused too. An ordinary escape, such as
+  `%20` for a space inside a word, is sent as written, and so are non-ASCII letters (Tamil, accented letters, emoji).
+  The cost, since 1.1.1: a slug or path segment with a literal `%`, `?` or `#`, or made only of dots or whitespace,
+  cannot be written (`;` already could not); for example the slug `50%`, which 1.1.0 sent as `50%25`.
 - `AgoraClient.signer` is the identity the client signs with, re-read from the keychain. A verified binding unlocks
   `publish` only when its `pillar_uuaid` (and `publicKey`, when given) is that identity.
 - `assertPlainJson` refuses sparse arrays and arrays with extra properties (JCS and JSON disagree on holes).
@@ -515,14 +543,23 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `agoraEgressAllowed` and the client read `AGENT_COMMONS_OFFLINE` and the partner-key variable only from the
   environment object's own properties.
 - Node's own HTTP, TLS and stream code reads options through `Object.prototype` too, some of them on objects Node builds
-  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`: if it has any own
-  property (string or symbol key) beyond its 12 standard ones, the request is refused with `POLLUTED_PROTOTYPE` and
-  nothing is sent (the error names only how many properties were added). Each request goes through the client's own
-  agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no keep-alive), with its own
-  connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on `Object.prototype` before
-  a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A process that adds anything
-  to `Object.prototype` cannot reach the Agora. This applies to `/agora` and `Object.prototype`; it is not a claim about
-  the other subpaths.
+  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`. The request is refused
+  with `POLLUTED_PROTOTYPE` and nothing is sent if `Object.prototype` has any own property (string or symbol key) beyond
+  its 12 standard ones, or if one of those 12 is not what it was when the check's module loaded (its value, getter or
+  setter, compared by identity; a deleted one counts too). That module loads with the first of `/agora` and
+  `/relay/client` that the process imports. A standard property already replaced before then is not detected. The error names only how many properties were added or replaced. The check runs as each request starts:
+  pollution that appears while a request is in flight is not checked, and the next request is refused. Each request
+  goes through the client's own agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no
+  keep-alive), with its own connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on
+  `Object.prototype` before a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A
+  process that adds anything to `Object.prototype` cannot reach the Agora. This applies to `/agora`, to
+  `/relay/client` since 1.1.1 (the same check and own agent; see its section), and to `Object.prototype`; it is not a
+  claim about the other subpaths.
+- Because of that own agent, a setting on `http.globalAgent` or `https.globalAgent`, or a replaced global agent, does not
+  apply to Agora requests, and neither does Node's environment proxy (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or
+  `HTTPS_PROXY`): the request connects directly. Tested on Node 22.23.2 and 24.21.0 with a loopback proxy that a plain
+  `http.request` and `https.request` did go through. A deployment that reaches the Agora only through a proxy needs a
+  direct route.
 - `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
   the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
   capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.

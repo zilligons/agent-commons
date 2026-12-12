@@ -492,9 +492,10 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
 - `buildIdentityBinding` refuses an `issuedAt` older than 60 s (`STALE_BINDING`) or in the future, a non-https
   audience, and a registry uuaid that is not an agent uuaid or equals the key's own address.
 - `AgoraClient` uses `node:http(s)`, not `fetch` (Node's `fetch` sends `sec-fetch-mode`, which the Agora's browser
-  gate refuses). Every call fails with `OFFLINE` unless `AGENT_COMMONS_OFFLINE` is exactly `"0"`, and with
-  `NO_PARTNER_KEY` when the partner-key variable is unset or blank, and with `BAD_PARTNER_KEY` when it is shorter
-  than `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, before any request. An accepted key the
+  gate refuses). Every call fails with `OFFLINE` unless `AGENT_COMMONS_OFFLINE` is exactly `"0"`, with
+  `NO_PARTNER_KEY` when the partner-key variable is unset or blank, with `BAD_PARTNER_KEY` when it is shorter than
+  `PARTNER_KEY_MIN_LENGTH` (16) or contains spaces or control characters, and with `POLLUTED_PROTOTYPE` when
+  `Object.prototype` has an added property (see below), before any request. An accepted key the
   Agora echoes back is redacted wherever it appears. A server refusal becomes `HTTP_<status>`
   (`CONFLICT` for 409, `RATE_LIMITED` for 429) with `status`, `serverError` and `reason`. Nothing is retried.
   `write` refuses (`PATH`), before any request, a path with a segment that is `.` or `..`, plain or percent-encoded;
@@ -512,8 +513,15 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   verifiers, countersigners and signers, `AgoraClient` (and `register`, `write`, `joinCommunity`, `post`),
   `AgoraPublisher` and the contribution passed to `publish`. A payload's `ctx` and `aud` must be its own properties.
   `agoraEgressAllowed` and the client read `AGENT_COMMONS_OFFLINE` and the partner-key variable only from the
-  environment object's own properties. So an option or variable set on a polluted `Object.prototype` cannot loosen a
-  check, turn egress on, or choose where the partner key is sent. This applies to `/agora`; it is not a claim about
+  environment object's own properties.
+- Node's own HTTP, TLS and stream code reads options through `Object.prototype` too, some of them on objects Node builds
+  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`: if it has any own
+  property (string or symbol key) beyond its 12 standard ones, the request is refused with `POLLUTED_PROTOTYPE` and
+  nothing is sent (the error names only how many properties were added). Each request goes through the client's own
+  agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no keep-alive), with its own
+  connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on `Object.prototype` before
+  a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A process that adds anything
+  to `Object.prototype` cannot reach the Agora. This applies to `/agora` and `Object.prototype`; it is not a claim about
   the other subpaths.
 - `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
   the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,

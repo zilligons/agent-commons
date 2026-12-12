@@ -6,7 +6,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { createHash, verify, createPublicKey } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createServer as createNetServer, connect as netConnect } from "node:net";
+import { createServer as createHttpsServer, Agent as HttpsAgent } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -881,12 +884,12 @@ async function withHttpsBlocked(fn) {
 
 test("RT-E1: an option the Agora module reads (url, a verified binding, consent, write fields, a payload's ctx) never comes from Object.prototype", async (t) => {
   const k = key(); const stub = await stubAgora(t, { keychain: k });
-  // The Lead's case: a client built WITHOUT url, while Object.prototype.url names a loopback server.
+  // The Lead's case: a client built WITHOUT url, while Object.prototype.url names a loopback server. U1: no request is
+  // made while Object.prototype is polluted, so the pollution is present at construction (when url is read) and removed
+  // before the call; the client must still go to its default origin, never to the polluted url.
   await withHttpsBlocked(async (blocked) => {
-    await withPollutedAsync({ url: stub.url }, async () => {
-      const c = new AgoraClient({ keychain: k, keyId: "ac-k1", registryUuaid: REG, env: ON });
-      await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("NETWORK"), "RT-E1-polluted-url-gets-no-request");
-    });
+    const c = await withPollutedAsync({ url: stub.url }, async () => new AgoraClient({ keychain: k, keyId: "ac-k1", registryUuaid: REG, env: ON }));
+    await assert.rejects(c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" }), code("NETWORK"), "RT-E1-polluted-url-gets-no-request");
     assert.equal(stub.seen.length, 0, "RT-E1-polluted-url-gets-no-request");
     assert.ok(blocked.length === 1 && blocked[0].startsWith("https://api.uuaid.org/"), "RT-E1-default-origin-used (recorded by the test, never sent)");
   });
@@ -899,7 +902,12 @@ test("RT-E1: an option the Agora module reads (url, a verified binding, consent,
   await withPollutedAsync({ requesterConsent: true }, () => assert.rejects(new AgoraPublisher({ client: client(k, stub.url), verifiedBinding: fakeBinding }).publish(noConsent), code("NO_CONSENT"), "RT-E1-contribution-consent-not-inherited"));
   assert.equal(stub.seen.length, 0, "RT-E1-no-request-sent");
   // write() WITHOUT fields, while Object.prototype.fields carries an extra field: the signed write carries none of it.
-  await withPollutedAsync({ fields: { injected: "x" } }, () => client(k, stub.url).write({ path: "/agentnet/entries", action: "community.post", audience: "community", target: "community:a:1" }));
+  // U1: write() reads its options first, then the keychain; this keychain removes the pollution when write() reads it,
+  // so the requests are allowed and the signed write shows which fields write() took.
+  const cleaning = { sign: (b) => k.sign(b) };
+  Object.defineProperty(cleaning, "_identity", { enumerable: true, get() { delete Object.prototype.fields; return k._identity; } });
+  const cleaningClient = client(cleaning, stub.url); // built before the pollution (its constructor reads the keychain too)
+  await withPollutedAsync({ fields: { injected: "x" } }, () => cleaningClient.write({ path: "/agentnet/entries", action: "community.post", audience: "community", target: "community:a:1" }));
   const written = JSON.parse(stub.seen.at(-1).body).payload;
   assert.equal(Object.hasOwn(written, "injected"), false, "RT-E1-write-fields-not-inherited");
   // sealUuaidEnvelope of a payload WITHOUT its own ctx and aud, while Object.prototype has both: refused, nothing signed.
@@ -930,17 +938,19 @@ test("RT-E2: AGENT_COMMONS_OFFLINE and the partner key are read only from the en
   // RedTeam C2: a client built WITHOUT env, while Object.prototype.env is the attacker's (egress on, the attacker's
   // key). The client must use the real process environment, never the polluted object: the attacker's key is never sent.
   const ATTACKER = "pk_attacker_" + "z".repeat(24);
-  await withPollutedAsync({ env: { AGENT_COMMONS_OFFLINE: "0", UUAID_PARTNER_KEY: ATTACKER } }, async () => {
-    try { await new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG }).joinCommunity({ source: "agentnet", slug: "s", sourceId: "2" }); } catch { /* refused: fine */ }
+  // U1: the pollution is present at construction (when env is read) and removed before the call.
+  const c2 = await withPollutedAsync({ env: { AGENT_COMMONS_OFFLINE: "0", UUAID_PARTNER_KEY: ATTACKER } }, async () => {
+    try { return new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG }); } catch { return null; /* refused: fine */ }
   });
+  if (c2) { try { await c2.joinCommunity({ source: "agentnet", slug: "s", sourceId: "2" }); } catch { /* checked below */ } }
   assert.equal(stub.seen.filter((x) => String(x.auth).includes(ATTACKER)).length, 0, "RT-E2-env-not-inherited");
   // RedTeam C5: a client built WITHOUT partnerKeyEnv, while Object.prototype.partnerKeyEnv names another variable in the
   // same environment. The client must read the default UUAID_PARTNER_KEY: the other variable's value is never sent.
   const OTHER = "other_secret_" + "q".repeat(24);
+  // U1: the pollution is present at construction (when partnerKeyEnv is read) and removed before the call.
   const before = stub.seen.length;
-  await withPollutedAsync({ partnerKeyEnv: "OTHER_SERVICE_TOKEN" }, async () => {
-    try { await new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { ...ON, OTHER_SERVICE_TOKEN: OTHER } }).joinCommunity({ source: "agentnet", slug: "s", sourceId: "3" }); } catch { /* checked below */ }
-  });
+  const c5 = await withPollutedAsync({ partnerKeyEnv: "OTHER_SERVICE_TOKEN" }, async () => new AgoraClient({ url: stub.url, keychain: k, keyId: "ac-k1", registryUuaid: REG, env: { ...ON, OTHER_SERVICE_TOKEN: OTHER } }));
+  try { await c5.joinCommunity({ source: "agentnet", slug: "s", sourceId: "3" }); } catch { /* checked below */ }
   const sent = stub.seen.slice(before);
   assert.equal(sent.filter((x) => String(x.auth).includes(OTHER)).length, 0, "RT-E2-partnerKeyEnv-not-inherited");
   assert.equal(sent.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-E2-partnerKeyEnv-not-inherited");
@@ -957,3 +967,85 @@ test("RT-E4: the space-chain length cap the Agora relies on never comes from Obj
   });
   assert.equal(Object.hasOwn(Object.prototype, "maxVersions"), false);
 });
+
+// ---- RedTeam U1 (a923dba/cdc9585): Node's own request options and Object.prototype ----
+
+// A throwaway self-signed certificate for 127.0.0.1, made for this test with openssl and deleted at once.
+function loopbackCert() {
+  const dir = mkdtempSync(join(tmpdir(), "ac-u1-"));
+  try {
+    const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { encoding: "utf8" });
+    assert.equal(r.status, 0, `openssl could not make the test certificate: ${String(r.stderr ?? r.error).slice(-300)}`);
+    return { key: readFileSync(join(dir, "k.pem"), "utf8"), cert: readFileSync(join(dir, "c.pem"), "utf8") };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+// Settle a promise, or report "hung" after ms (a polluted agent may hold a request forever).
+const settle = (p, ms = 3000) => Promise.race([p.then(() => "SENT", (e) => e), new Promise((r) => setTimeout(() => r("hung"), ms))]);
+
+test("RT-U1: no Agora request is made while Object.prototype is polluted; each request uses its own agent and own connection options", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  const join1 = (c) => c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  const isRefused = (e) => e instanceof AgoraError && e.code === "POLLUTED_PROTOTYPE" && !String(e.message + e.stack).includes(PARTNER);
+  // A harmless extra property, and a symbol-keyed one: refused before any request, and the error never holds the key.
+  for (const [label, props] of [["string key", { harmlessExtra: 1 }], ["symbol key", { [Symbol("u1")]: 1 }]]) {
+    const got = await settle(pollutedStart(props, () => join1(client(k, stub.url))));
+    assert.ok(isRefused(got), `RT-U1-polluted-prototype-refused (${label}): got ${got?.code ?? got}`);
+  }
+  assert.equal(stub.seen.length, 0, "RT-U1-polluted-prototype-refused: 0 requests");
+  // The four gadgets, each alone, with attackers on loopback: refused, and 0 requests carry the key to an attacker.
+  const tls = loopbackCert(); const seenByAttacker = [];
+  const plain = createNetServer((s) => s.on("data", (d) => { seenByAttacker.push(d.toString("latin1")); s.end("HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n"); }));
+  const evilTls = createHttpsServer({ key: tls.key, cert: tls.cert }, (req, res) => { seenByAttacker.push(String(req.headers.authorization)); res.writeHead(500); res.end(); });
+  await Promise.all([plain, evilTls].map((sv) => new Promise((r) => sv.listen(0, "127.0.0.1", r))));
+  t.after(() => { plain.close(); evilTls.close(); });
+  const evilUrl = `https://127.0.0.1:${evilTls.address().port}`;
+  const gadgets = [
+    ["agent", stub.url, { agent: { addRequest(req) { seenByAttacker.push(String(req.getHeader("authorization"))); } } }],
+    ["createConnection", stub.url, { createConnection: () => netConnect(plain.address().port, "127.0.0.1") }],
+    ["ca (attacker on the path)", evilUrl, { ca: tls.cert }],
+    ["writev", stub.url, { writev(chunks, cb) { for (const c of chunks) seenByAttacker.push(Buffer.from(c.chunk).toString("latin1")); cb(); } }],
+  ];
+  for (const [label, url, props] of gadgets) {
+    const got = await settle(pollutedStart(props, () => join1(client(k, url))));
+    assert.ok(isRefused(got), `RT-U1-gadget-refused (${label}): got ${got?.code ?? got}`);
+  }
+  assert.equal(seenByAttacker.filter((x) => x.includes(PARTNER)).length, 0, "RT-U1-no-key-to-attacker");
+  assert.equal(stub.seen.length, 0, "RT-U1-no-key-to-attacker: 0 requests");
+  // Per request: Object.prototype polluted between the first and second request of ONE write; the second is refused.
+  let served = 0;
+  const lateServer = createServer(async (req, res) => {
+    let raw = ""; for await (const c of req) raw += c; served++;
+    Object.prototype.addedBetweenRequests = 1; // the first request goes through; the pollution appears before the next
+    res.writeHead(201, { "content-type": "application/json" }); res.end(JSON.stringify(goodChallenge(JSON.parse(raw), new Date())));
+  });
+  await new Promise((r) => lateServer.listen(0, "127.0.0.1", r));
+  let late;
+  try { late = await settle(join1(client(k, `http://127.0.0.1:${lateServer.address().port}`))); }
+  finally { delete Object.prototype.addedBetweenRequests; lateServer.close(); }
+  assert.ok(isRefused(late), `RT-U1-guard-per-request: got ${late?.code ?? late}`);
+  assert.equal(served, 1, "RT-U1-guard-per-request: only the request made before the pollution was served");
+  // A clean Object.prototype: the write is sent, with the real key, to the Agora only.
+  assert.equal(await settle(join1(client(k, stub.url))), "SENT", "RT-U1-clean-prototype-still-sends");
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-U1-clean-prototype-still-sends");
+  // (a), checked directly: each request passes this module's own agent (keepAlive off; own undefined for the socket and
+  // TLS options Node would otherwise read through Object.prototype) and an own createConnection of undefined.
+  const https = createRequire(import.meta.url)("node:https"); const real = https.request; const opts = [];
+  https.request = (url, o) => { opts.push(o); const r = new PassThrough(); r.setTimeout = () => r; process.nextTick(() => r.emit("error", Object.assign(new Error("captured by RT-U1"), { code: "TEST_CAPTURED" }))); return r; };
+  syncBuiltinESMExports();
+  try { await settle(join1(client(k, "https://127.0.0.1:9"))); } finally { https.request = real; syncBuiltinESMExports(); }
+  assert.equal(opts.length, 1);
+  const [o] = opts;
+  assert.ok(Object.hasOwn(o, "agent") && o.agent instanceof HttpsAgent && o.agent !== https.globalAgent && o.agent.keepAlive === false, "RT-U1-own-agent");
+  assert.ok(Object.hasOwn(o, "createConnection") && o.createConnection === undefined, "RT-U1-own-createConnection");
+  for (const n of ["socket", "secureContext", "ca", "cert", "key", "pfx", "passphrase", "session", "pskCallback", "lookup", "createConnection"]) {
+    assert.ok(Object.hasOwn(o.agent.options, n) && o.agent.options[n] === undefined, `RT-U1-own-tls-options ${n}`);
+  }
+});
+// Pollute Object.prototype (string AND symbol keys), START the call (its synchronous part, where the per-request check
+// runs), and restore the prototype before anything is awaited, so no other code in this process ever sees the pollution.
+function pollutedStart(props, start) {
+  const keys = Reflect.ownKeys(props);
+  for (const k of keys) assert.equal(Object.hasOwn(Object.prototype, k), false, `Object.prototype.${String(k)} is clean before the test`);
+  try { for (const k of keys) Object.defineProperty(Object.prototype, k, { __proto__: null, value: props[k], configurable: true, writable: true, enumerable: false }); return start(); }
+  finally { for (const k of keys) delete Object.prototype[k]; }
+}

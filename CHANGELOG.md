@@ -48,12 +48,18 @@ RedTeam found F1 to F4 in its review of PR #9, and they were fixed before this r
 - **F4: the partner key never comes back in a result.** A successful answer that echoed the partner key was returned
   as it was. The key is now redacted in every string and key of the answer before it is returned, as it already was in
   every error field.
-- **`@uuaid/agent-commons/agora` takes no option or environment value from `Object.prototype`.** Every option it
-  takes (its verifiers, countersigners and signers, `AgoraClient`, `AgoraPublisher`, and the contribution passed to
-  `publish`) is read from the caller's own properties only, and so are the payload's `ctx` and `aud` before anything
-  is signed. The Agora client reads `AGENT_COMMONS_OFFLINE` and the partner key only from the environment object's own
-  properties. So an option or variable set on a polluted `Object.prototype` cannot loosen a check, turn egress on, or
-  choose where the partner key is sent.
+- **`@uuaid/agent-commons/agora` takes no option or environment value from `Object.prototype`, and sends no request
+  while it is polluted.** Every option it takes (its verifiers, countersigners and signers, `AgoraClient`,
+  `AgoraPublisher`, and the contribution passed to `publish`) is read from the caller's own properties only, and so
+  are the payload's `ctx` and `aud` before anything is signed. The Agora client reads `AGENT_COMMONS_OFFLINE` and the
+  partner key only from the environment object's own properties. Node's own HTTP, TLS and stream code also reads
+  options through `Object.prototype`, some of them on objects Node builds itself. So, synchronously right before each
+  request, the client checks `Object.prototype`: if it has any own property (string or symbol key) beyond its 12
+  standard ones, the request is refused with `POLLUTED_PROTOTYPE` and nothing is sent. Each request also goes through
+  the client's own agent (no keep-alive), with its own connection and TLS options. Tested on Node 22.23.2 and
+  24.21.0: an option or variable set on `Object.prototype` before a request cannot loosen a check, turn egress on, or
+  choose where the partner key is sent. The cost: a process that adds anything to `Object.prototype` cannot reach the
+  Agora. This covers `Object.prototype` only.
 
 ## 1.0.1 (2026-11-09 08:00 UTC)
 

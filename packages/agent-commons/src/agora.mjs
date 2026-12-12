@@ -38,8 +38,8 @@
 //   - [D4] space link fields {ctx, aud, repository, owner, space, manifest{hash,version}, admin, created, not_after,
 //     nonce}, not_after <= created + 10 min; revocation is uuaid-agora/space.unlink/1 naming the link payloadHash.
 import { createHash, randomBytes } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { request as httpRequest, Agent as HttpAgent } from "node:http";
+import { request as httpsRequest, Agent as HttpsAgent } from "node:https";
 import { jcs } from "./vendor/pillar/identity/jcs.mjs";
 import { isStrictEd25519PublicKey, Keychain } from "./vendor/pillar/identity/keychain.mjs";
 import { keyBindsAgentUuaid } from "./uuaid-namespace.mjs";
@@ -329,11 +329,33 @@ const POST_KINDS = new Set(["thought", "musing", "post", "reply"]); // agora.ts 
  * every request (measured on Node 22.23.2), so a fetch-based agent would be refused on every write. node:http(s) sends
  * only the headers given here, never follows a redirect, and lets the size cap stop the read early.
  */
+/**
+ * U1 (RedTeam review of a923dba): Node reads request options this module does not set (agent, createConnection, and
+ * the socket and TLS options such as ca) through Object.prototype. Every request therefore uses this module's own agent,
+ * whose own options name each of those as undefined, and passes its own createConnection (undefined). keepAlive is off:
+ * each exchange opens and closes its own connection, and no environment proxy or globalAgent setting applies.
+ */
+const agentOptions = () => ({ keepAlive: false, socket: undefined, secureContext: undefined, ca: undefined, cert: undefined, key: undefined, pfx: undefined, passphrase: undefined, session: undefined, pskCallback: undefined, lookup: undefined, createConnection: undefined });
+const AGORA_HTTP_AGENT = new HttpAgent(agentOptions()), AGORA_HTTPS_AGENT = new HttpsAgent(agentOptions());
+/** The own properties of a clean Object.prototype (ECMAScript, with Annex B), on every Node version this package supports. */
+const OBJECT_PROTOTYPE_OWN = Object.freeze(["constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString"]);
+/**
+ * U1 (measured on Node 22.23.2 and 24.21.0): Node also reads options through Object.prototype on objects it builds
+ * itself, for example the writev stream hook of the socket it opens, which no option passed here can shadow. So,
+ * synchronously right before EACH request, the request is refused while Object.prototype has any own key (a string or a
+ * symbol) beyond its standard ones. The error names only the number of keys, never a key, a value or the partner key.
+ */
+function assertCleanObjectPrototype() {
+  const added = Reflect.ownKeys(Object.prototype).filter((k) => !OBJECT_PROTOTYPE_OWN.includes(k)).length;
+  if (added > 0) fail("POLLUTED_PROTOTYPE", `Object.prototype has ${added} added propert${added === 1 ? "y" : "ies"}; this Agora request was not sent`);
+}
 function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) {
   const url = new URL(path, origin);
-  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const https = url.protocol === "https:";
+  const send = https ? httpsRequest : httpRequest;
+  assertCleanObjectPrototype(); // U1: right before each request, synchronously with it
   return new Promise((resolve, reject) => {
-    const req = send(url, { method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) } }, (res) => {
+    const req = send(url, { method, headers: body === undefined ? headers : { ...headers, "content-length": Buffer.byteLength(body) }, agent: https ? AGORA_HTTPS_AGENT : AGORA_HTTP_AGENT, createConnection: undefined }, (res) => {
       const chunks = []; let n = 0;
       res.on("data", (c) => { n += c.length; if (n > maxBytes) { res.destroy(); req.destroy(); reject(new AgoraError("RESPONSE_TOO_LARGE", "the Agora response is over the size cap", { status: res.statusCode })); } else chunks.push(c); });
       res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));

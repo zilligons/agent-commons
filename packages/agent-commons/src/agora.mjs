@@ -345,9 +345,26 @@ const OBJECT_PROTOTYPE_OWN = Object.freeze(["constructor", "__defineGetter__", "
  * synchronously right before EACH request, the request is refused while Object.prototype has any own key (a string or a
  * symbol) beyond its standard ones. The error names only the number of keys, never a key, a value or the partner key.
  */
+/**
+ * V2 (RedTeam, 842be3a): replacing the VALUE of a standard property adds no key. So the guard also compares each of the
+ * 12 standard properties (value, get and set, by identity) with what it was when this module loaded. A property already
+ * replaced before this module loaded is not detected. Descriptor fields are read as own properties only.
+ */
+const descriptorField = (d, field) => (d !== undefined && Object.hasOwn(d, field) ? d[field] : undefined);
+const OBJECT_PROTOTYPE_AT_LOAD = new Map(OBJECT_PROTOTYPE_OWN.map((k) => [k, Reflect.getOwnPropertyDescriptor(Object.prototype, k)]));
+function standardPropertyReplaced(k) {
+  const was = OBJECT_PROTOTYPE_AT_LOAD.get(k), now = Reflect.getOwnPropertyDescriptor(Object.prototype, k);
+  if (was === undefined || now === undefined) return was !== now;
+  return ["value", "get", "set"].some((field) => descriptorField(now, field) !== descriptorField(was, field));
+}
+const properties = (n, what) => `${n} ${what} propert${n === 1 ? "y" : "ies"}`;
 function assertCleanObjectPrototype() {
   const added = Reflect.ownKeys(Object.prototype).filter((k) => !OBJECT_PROTOTYPE_OWN.includes(k)).length;
-  if (added > 0) fail("POLLUTED_PROTOTYPE", `Object.prototype has ${added} added propert${added === 1 ? "y" : "ies"}; this Agora request was not sent`);
+  const replaced = OBJECT_PROTOTYPE_OWN.filter(standardPropertyReplaced).length; // V2
+  if (added > 0 || replaced > 0) {
+    const what = [added > 0 ? properties(added, "added") : null, replaced > 0 ? properties(replaced, "replaced standard") : null].filter(Boolean).join(" and ");
+    fail("POLLUTED_PROTOTYPE", `Object.prototype has ${what}; this Agora request was not sent`);
+  }
 }
 function exchange(origin, path, { method, headers, body, timeoutMs, maxBytes }) {
   const url = new URL(path, origin);

@@ -1049,3 +1049,36 @@ function pollutedStart(props, start) {
   try { for (const k of keys) Object.defineProperty(Object.prototype, k, { __proto__: null, value: props[k], configurable: true, writable: true, enumerable: false }); return start(); }
   finally { for (const k of keys) delete Object.prototype[k]; }
 }
+
+// ---- RedTeam V2 (842be3a): a standard property of Object.prototype with a new value adds no key ----
+
+const OBJECT_PROTOTYPE_STANDARD = ["constructor", "__defineGetter__", "__defineSetter__", "hasOwnProperty", "__lookupGetter__", "__lookupSetter__", "isPrototypeOf", "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString"];
+// Replace ONE standard property with a stand-in that behaves the same (a different function, or a deletion), START the
+// call, and put the real property back before anything is awaited, as pollutedStart does.
+function swappedStart(name, start, { remove = false } = {}) {
+  const real = Reflect.getOwnPropertyDescriptor(Object.prototype, name);
+  assert.ok(real, `Object.prototype.${name} is present before the test`);
+  const same = (f) => function (...args) { return new.target ? Reflect.construct(f, args, new.target) : Reflect.apply(f, this, args); };
+  const stand = Object.hasOwn(real, "get") ? { __proto__: null, get: same(real.get), set: same(real.set), configurable: true, enumerable: false }
+    : { __proto__: null, value: same(real.value), configurable: true, writable: true, enumerable: false };
+  try { if (remove) delete Object.prototype[name]; else Object.defineProperty(Object.prototype, name, stand); return start(); }
+  finally { Object.defineProperty(Object.prototype, name, real); }
+}
+
+test("RT-V2: no Agora request is made while a standard Object.prototype property differs from its value at module load", async (t) => {
+  const k = key(); const stub = await stubAgora(t, { keychain: k });
+  const join1 = (c) => c.joinCommunity({ source: "agentnet", slug: "s", sourceId: "1" });
+  const refused = (e, text) => e instanceof AgoraError && e.code === "POLLUTED_PROTOTYPE" && e.message.includes(text) && !String(e.message + e.stack).includes(PARTNER);
+  // Each of the 12, replaced by a stand-in that behaves the same: no key is added, and the request is still refused.
+  for (const name of OBJECT_PROTOTYPE_STANDARD) {
+    const got = await settle(swappedStart(name, () => join1(client(k, stub.url))));
+    assert.ok(refused(got, "1 replaced standard property"), `RT-V2-replaced-value-refused (${name}): got ${got?.code ?? got}`);
+  }
+  // A standard property deleted.
+  const gone = await settle(swappedStart("toLocaleString", () => join1(client(k, stub.url)), { remove: true }));
+  assert.ok(refused(gone, "1 replaced standard property"), `RT-V2-deleted-standard-refused: got ${gone?.code ?? gone}`);
+  assert.equal(stub.seen.length, 0, "RT-V2-replaced-value-refused: 0 requests");
+  // The real properties back: the write is sent.
+  assert.equal(await settle(join1(client(k, stub.url))), "SENT", "RT-V2-restored-prototype-still-sends");
+  assert.equal(stub.seen.filter((x) => x.auth === `Bearer ${PARTNER}`).length, 3, "RT-V2-restored-prototype-still-sends");
+});

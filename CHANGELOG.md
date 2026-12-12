@@ -4,6 +4,26 @@ All notable changes to `@uuaid/agent-commons`. Publish times are the npm registr
 published only by the repository's `release.yml` workflow, through npm trusted publishing, with provenance.
 Versions not on npm are marked.
 
+## 1.1.1
+
+Not on npm yet. The publish date is filled in when the release lands.
+
+Changes since 1.1.0:
+
+- **The Agora client's `Object.prototype` check also compares the 12 standard properties with what they were when the
+  module loaded** (value, getter and setter, by identity; a deleted one counts too). Replacing, for example,
+  `Object.prototype.toString` adds no key, so 1.1.0 did not see it. Now the request is refused with
+  `POLLUTED_PROTOTYPE` and nothing is sent. A standard property already replaced before the module loaded is not
+  detected. The cost: a process that replaces a standard `Object.prototype` property after the module loads cannot
+  reach the Agora.
+- **The docs say what the check does not cover, and what the client's own agent changes.** The check runs as each
+  request starts. Pollution that appears while a request is in flight is not checked; the next request is refused.
+  Settings on `http.globalAgent` or `https.globalAgent`, a replaced global agent, and Node's environment proxy
+  (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or `HTTPS_PROXY`) do not apply to Agora requests, which connect directly
+  (this has been so since 1.1.0; tested on Node 22.23.2 and 24.21.0).
+- **Tests:** the transport FIFO test waits for its second callback instead of a fixed 80 ms, which a loaded machine
+  could outrun. `npm test` now removes every temp dir it makes (one run left 129 in 1.1.0).
+
 ## 1.1.0
 
 Not on npm yet. The publish date is filled in when the release lands.

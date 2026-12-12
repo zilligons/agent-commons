@@ -515,14 +515,22 @@ AGORA_RESPONSE_BYTES_MAX, AGORA_TIMEOUT_MS, AGORA_REQUEST_HEADERS, COMMONS_LABEL
   `agoraEgressAllowed` and the client read `AGENT_COMMONS_OFFLINE` and the partner-key variable only from the
   environment object's own properties.
 - Node's own HTTP, TLS and stream code reads options through `Object.prototype` too, some of them on objects Node builds
-  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`: if it has any own
-  property (string or symbol key) beyond its 12 standard ones, the request is refused with `POLLUTED_PROTOTYPE` and
-  nothing is sent (the error names only how many properties were added). Each request goes through the client's own
-  agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no keep-alive), with its own
-  connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on `Object.prototype` before
-  a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A process that adds anything
-  to `Object.prototype` cannot reach the Agora. This applies to `/agora` and `Object.prototype`; it is not a claim about
-  the other subpaths.
+  itself. So, synchronously right before each request, `AgoraClient` checks `Object.prototype`. The request is refused
+  with `POLLUTED_PROTOTYPE` and nothing is sent if `Object.prototype` has any own property (string or symbol key) beyond
+  its 12 standard ones, or if one of those 12 is not what it was when the module loaded (its value, getter or setter,
+  compared by identity; a deleted one counts too). A standard property already replaced before the module loaded is not
+  detected. The error names only how many properties were added or replaced. The check runs as each request starts:
+  pollution that appears while a request is in flight is not checked, and the next request is refused. Each request
+  goes through the client's own agent, not `http.globalAgent` or `https.globalAgent`: it opens its own connection (no
+  keep-alive), with its own connection and TLS options. Tested on Node 22.23.2 and 24.21.0: an option or variable set on
+  `Object.prototype` before a request cannot loosen a check, turn egress on, or choose where the partner key is sent. A
+  process that adds anything to `Object.prototype` cannot reach the Agora. This applies to `/agora` and
+  `Object.prototype`; it is not a claim about the other subpaths.
+- Because of that own agent, a setting on `http.globalAgent` or `https.globalAgent`, or a replaced global agent, does not
+  apply to Agora requests, and neither does Node's environment proxy (`NODE_USE_ENV_PROXY` with `HTTP_PROXY` or
+  `HTTPS_PROXY`): the request connects directly. Tested on Node 22.23.2 and 24.21.0 with a loopback proxy that a plain
+  `http.request` and `https.request` did go through. A deployment that reaches the Agora only through a proxy needs a
+  direct route.
 - `countersignUuaidEnvelope` signs only under an explicit `ctx` and the exact payload `fields` (each named once), after
   the envelope verifies. It checks names, not values, freshness or roles. It refuses (`ENVELOPE`) a key-bind,
   capability, space-link, space-unlink or agent-write ctx; a space link is countersigned with `countersignSpaceLink`.

@@ -166,6 +166,13 @@ const mutations = [
     (t) => replace(t, "({ keepAlive: false, socket: undefined, secureContext: undefined, ca: undefined, cert: undefined, key: undefined, pfx: undefined, passphrase: undefined, session: undefined, pskCallback: undefined, lookup: undefined, createConnection: undefined })", "({ keepAlive: false })"), AGORA],
   ["RT-E2-partner-key-inherited", "RT-E2:", "RT-E2-partner-key-not-inherited",
     (t) => replace(t, "const value = own(env, name);", "const value = env?.[name];"), AGORA],
+  // RedTeam V2 (842be3a): the guard also compares the 12 standard properties with their values at module load
+  ["RT-V2-values-not-compared", "RT-V2:", "RT-V2-replaced-value-refused",
+    (t) => replace(t, "const replaced = OBJECT_PROTOTYPE_OWN.filter(standardPropertyReplaced).length; // V2", "const replaced = 0; // V2"), AGORA],
+  ["RT-V2-accessors-not-compared", "RT-V2:", "RT-V2-replaced-value-refused (__proto__)",
+    (t) => replace(t, '["value", "get", "set"].some(', '["value"].some('), AGORA],
+  ["RT-V2-deletion-ignored", "RT-V2:", "RT-V2-deleted-standard-refused",
+    (t) => replace(t, "if (was === undefined || now === undefined) return was !== now;", "if (was === undefined || now === undefined) return false;"), AGORA],
 ];
 
 let expectedTests;

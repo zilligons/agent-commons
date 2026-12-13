@@ -4,9 +4,7 @@ All notable changes to `@uuaid/agent-commons`. Publish times are the npm registr
 published only by the repository's `release.yml` workflow, through npm trusted publishing, with provenance.
 Versions not on npm are marked.
 
-## 1.1.1
-
-Not on npm yet. The publish date is filled in when the release lands.
+## 1.1.1 (2026-12-12 22:42 UTC)
 
 Changes since 1.1.0:
 
@@ -84,9 +82,7 @@ Each of these refuses, or no longer reads, something that 1.1.0 accepted:
   `Object.prototype` check and own agent as `/agora` (one shared implementation): while `Object.prototype` has an added
   or replaced property, the request is refused with `polluted-prototype` and nothing is sent (see Behavior changes).
 
-## 1.1.0
-
-Not on npm yet. The publish date is filled in when the release lands.
+## 1.1.0 (2026-12-12 17:59 UTC)
 
 Changes since 1.0.1 (PR #9, merged as `f73ff1e`, and the fixes from RedTeam's review of it):
 

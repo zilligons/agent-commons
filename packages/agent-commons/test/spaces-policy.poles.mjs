@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { TARGETS_ONLY, checkPoleTargets } from "./pole-targets.mjs";
 
 const source=fileURLToPath(new URL("../",import.meta.url)),scratch=mkdtempSync(join(tmpdir(),"spaces-policy-poles-"));
 const replace=(text,before,after)=>{if(text.split(before).length!==2)throw new Error(`Mutation target must be unique: ${before}`);return text.replace(before,after)};
@@ -118,6 +119,8 @@ function run(name,target,mutate,file="src/spaces/policy.mjs"){
   const targets=Array.isArray(target)?target:[target];
   return {name,target,rc:result.status,tests:count("tests"),pass:count("pass"),fail:count("fail"),failures,intendedFailureObserved:target?targets.every(prefix=>failures.some(f=>f.startsWith(prefix))):null,log};
 }
+// --targets-only: check every target above and run no test (test/pole-targets.mjs, test/pole-targets.test.mjs).
+if(TARGETS_ONLY)checkPoleTargets("spaces-policy.poles.mjs",source,scratch,[...mutations.map(([name,,mutate,file="src/spaces/policy.mjs"])=>[name,mutate,file]),...equivalents.map(([name,mutate])=>[`equivalent ${name}`,mutate,"src/spaces/policy.mjs"])]);
 const control=run("CONTROL"),mutants=mutations.map(([name,target,mutate,file])=>run(name,target,mutate,file));
 const equivalentObservations=equivalents.map(([name,mutate])=>({...run(name,null,mutate),classification:"equivalent or unobservable; not a distinguishing pole"}));
 const report={scratch,control,mutants,equivalentObservations};writeFileSync(join(scratch,"poles.json"),JSON.stringify(report,null,2)+"\n");console.log(JSON.stringify(report,null,2));

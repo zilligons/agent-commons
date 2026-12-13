@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { TARGETS_ONLY, checkPoleTargets } from "./pole-targets.mjs";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "relay-own-reads-poles-"));
@@ -109,6 +110,8 @@ function runInverse(name, mustPass, mutate, file) {
   return { ...summary, mustPass, failedThatMustPass, held: failedThatMustPass.length === 0 && summary.tests === expectedTests };
 }
 
+// --targets-only: check every target above and run no test (test/pole-targets.mjs, test/pole-targets.test.mjs).
+if (TARGETS_ONLY) checkPoleTargets("relay-own-reads.poles.mjs", source, scratch, [...mutations.map(([name, , , mutate, file]) => [name, mutate, file]), ...inverse.map(([name, , mutate, file]) => [`inverse ${name}`, mutate, file])]);
 const control = run("CONTROL", null, null, null, null);
 const poles = mutations.map(([name, target, anchor, mutate, file]) => run(name, target, anchor, mutate, file));
 const inverses = inverse.map(([name, mustPass, mutate, file]) => runInverse(name, mustPass, mutate, file));

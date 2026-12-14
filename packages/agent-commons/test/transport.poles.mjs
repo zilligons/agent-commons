@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { TARGETS_ONLY, checkPoleTargets } from "./pole-targets.mjs";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "transport-poles-"));
@@ -51,6 +52,8 @@ function run(name, target, anchor, mutate, file) {
     namedTestFailed, assertionRed, anchor, anchorHit, intendedFailureObserved: namedTestFailed && assertionRed && anchorHit };
 }
 
+// --targets-only: check every target above and run no test (test/pole-targets.mjs, test/pole-targets.test.mjs).
+if (TARGETS_ONLY) checkPoleTargets("transport.poles.mjs", source, scratch, mutations.map(([name, , , mutate, file]) => [name, mutate, file]));
 const control = run("CONTROL", null, null, null, null);
 const poles = mutations.map(([name, target, anchor, mutate, file]) => run(name, target, anchor, mutate, file));
 const ok = control.rc === 0 && control.fail === 0 && poles.every((p) => p.rc !== 0 && p.fail > 0 && p.intendedFailureObserved);

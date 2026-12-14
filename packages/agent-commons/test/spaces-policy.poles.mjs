@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { TARGETS_ONLY, checkPoleTargets } from "./pole-targets.mjs";
 
 const source=fileURLToPath(new URL("../",import.meta.url)),scratch=mkdtempSync(join(tmpdir(),"spaces-policy-poles-"));
 const replace=(text,before,after)=>{if(text.split(before).length!==2)throw new Error(`Mutation target must be unique: ${before}`);return text.replace(before,after)};
@@ -79,7 +80,7 @@ const mutations=[
 mutations.push(
   ["S7-private-denial-consumption",["S7 T1 entry","S7 T3 captured"],text=>text.replaceAll("if(this.#denied)","if(false)"),"src/trust.mjs"],
   ["S7-local-final-fence","S7 T5 local",text=>replace(text,'      if(this.#denied)throw new TrustError("NOT_ADMITTED","Trust receiver has been permanently denied");',''),"src/trust.mjs"],
-  ["S7-global-final-fence",["S7 T4 global","S7 global result"],text=>replace(text,'    const result={tier:"registry-credential-and-policy",uuaid,capability,credentialId:binding.credentialId,certified:false};\n    if(this.#denied)throw new TrustError("NOT_ADMITTED","Trust receiver has been permanently denied");','    const result={tier:"registry-credential-and-policy",uuaid,capability,credentialId:binding.credentialId,certified:false};'),"src/trust.mjs"],
+  ["S7-global-final-fence",["S7 T4 global","S7 global result"],text=>replace(text,'    const result={tier:"registry-credential-and-policy",uuaid,capability,credentialId:own(binding,"credentialId"),certified:false};\n    if(this.#denied)throw new TrustError("NOT_ADMITTED","Trust receiver has been permanently denied");','    const result={tier:"registry-credential-and-policy",uuaid,capability,credentialId:own(binding,"credentialId"),certified:false};'),"src/trust.mjs"],
   ["S7-T2-T6-no-consumer-denial",["S7 T2 T6 frozen actual trust slot persisted true","S7 T2 T6 frozen actual trust slot persisted false","S7 P1 healthy local denial","S7 P1 healthy global denial"],text=>replace(text,'    reflectApply(denyTrust,engine.trust,[]);','')],
   ["S7-T7-T12-no-quarantine-refusal","S7 T7 T12 restored",text=>replace(text,'quarantinedEngines.has(engine)||!isCanonicalTrust','!isCanonicalTrust')],
   ["S7-T8-roster-outside-guard","S7 T8 whole roster",text=>replace(text,'    try{\n    result=signAndApplyNext(this.store,this.groupId,this.self,action,buildOpts);','    result=signAndApplyNext(this.store,this.groupId,this.self,action,buildOpts);\n    try{')],
@@ -118,6 +119,8 @@ function run(name,target,mutate,file="src/spaces/policy.mjs"){
   const targets=Array.isArray(target)?target:[target];
   return {name,target,rc:result.status,tests:count("tests"),pass:count("pass"),fail:count("fail"),failures,intendedFailureObserved:target?targets.every(prefix=>failures.some(f=>f.startsWith(prefix))):null,log};
 }
+// --targets-only: check every target above and run no test (test/pole-targets.mjs, test/pole-targets.test.mjs).
+if(TARGETS_ONLY)checkPoleTargets("spaces-policy.poles.mjs",source,scratch,[...mutations.map(([name,,mutate,file="src/spaces/policy.mjs"])=>[name,mutate,file]),...equivalents.map(([name,mutate])=>[`equivalent ${name}`,mutate,"src/spaces/policy.mjs"])]);
 const control=run("CONTROL"),mutants=mutations.map(([name,target,mutate,file])=>run(name,target,mutate,file));
 const equivalentObservations=equivalents.map(([name,mutate])=>({...run(name,null,mutate),classification:"equivalent or unobservable; not a distinguishing pole"}));
 const report={scratch,control,mutants,equivalentObservations};writeFileSync(join(scratch,"poles.json"),JSON.stringify(report,null,2)+"\n");console.log(JSON.stringify(report,null,2));
